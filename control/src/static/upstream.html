@@ -1,0 +1,1434 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="referrer" content="no-referrer">
+  <title>主播台 - live-xn（开发版）</title>
+  <link rel="stylesheet" href="/static/font-awesome-6-4-0/css/all.min.css">
+  <script src="/static/js/app.js"></script>
+  <script src="/static/js/tailwindcss-3.4.17.js"></script>
+  <script defer src="/static/js/livekit-client.umd.js"></script>
+  <script defer src="/static/js/alpinejs-3.x.x-cdn.min.js"></script>
+</head>
+<body class="min-h-screen bg-slate-950 text-slate-100">
+  <div class="mx-auto max-w-5xl p-3 sm:p-6 space-y-3 sm:space-y-4" x-data="upstreamApp()">
+
+    <!-- 顶部移动端单行 Banner：首页图标 + LIVE 指示灯 + 加密状态 + 分享 -->
+    <header class="rounded-xl border border-slate-800 bg-slate-900 px-2 sm:px-3 py-2 flex flex-nowrap items-center gap-1.5 sm:gap-3">
+      <button class="shrink-0 inline-flex h-10 w-10 items-center justify-center rounded-lg border border-slate-700 text-slate-200 hover:bg-slate-800 active:bg-slate-700"
+              title="返回首页" aria-label="返回首页"
+              @click="leaveToHome()">
+        <i class="fa-solid fa-house"></i>
+      </button>
+      <span class="shrink-0 inline-flex items-center gap-1 rounded-full bg-slate-950 px-2 py-1 text-[10px] font-semibold tracking-wide"
+            :class="live ? 'text-red-300' : 'text-slate-400'"
+            :title="statusLabel()">
+        <span class="inline-block h-2 w-2 rounded-full"
+              :class="live ? 'bg-red-500 animate-pulse' : 'bg-slate-600'"></span>
+        <span>LIVE</span>
+      </span>
+      <div class="min-w-0 flex-1 text-center">
+        <span class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-xs sm:text-sm font-medium"
+              :class="sessionKey && e2eeSupported ? 'bg-emerald-950/60 text-emerald-300' : 'bg-slate-950 text-slate-400'"
+              :title="keyMissing ? '当前设备缺少本场加密密钥' : '加密直播'">
+          <i class="fa-solid" :class="keyMissing ? 'fa-key' : (sessionKey && e2eeSupported ? 'fa-lock' : 'fa-lock-open')"></i>
+          <span x-text="status === 'ended' ? '直播已结束' : (keyMissing ? '需恢复密钥' : (sessionKey && e2eeSupported ? '加密直播' : '未加密'))"></span>
+        </span>
+      </div>
+      <button class="shrink-0 inline-flex items-center gap-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 active:bg-sky-400 disabled:opacity-50 px-2.5 sm:px-3 py-2 text-sm font-medium"
+              :disabled="!canShare()"
+              title="复制加密观看链接"
+              @click="shareWatchLink()">
+        <i class="fa-solid" :class="copied ? 'fa-check' : 'fa-share-nodes'"></i>
+        <span x-text="copied ? '已复制' : '分享'"></span>
+      </button>
+    </header>
+
+    <p class="rounded-lg border border-red-900 bg-red-950/60 px-3 py-2 text-sm text-red-300"
+       x-show="error" x-text="error"></p>
+    <p class="rounded-lg border border-amber-900 bg-amber-950/50 px-3 py-2 text-sm text-amber-300"
+       x-show="previewError" x-text="previewError"></p>
+
+    <!-- 预览画面（可全屏） -->
+    <div x-ref="previewPlayer"
+         class="relative w-full overflow-hidden rounded-2xl border border-slate-800 bg-black"
+         :class="hostFullscreen ? 'rounded-none border-0' : ''"
+         :style="previewContainerStyle()"
+         x-show="status !== 'ended'">
+      <video x-ref="preview" class="h-full w-full"
+             :class="(!cameraTrack || cameraOff) ? 'opacity-0' : ''"
+             :style="previewVideoStyle()"
+             autoplay muted playsinline></video>
+      <span class="pointer-events-none absolute left-3 top-3 z-10 rounded-md border border-amber-900/70 bg-black/55 px-2 py-0.5 text-[10px] leading-none text-amber-300">开发版</span>
+      <div class="absolute inset-0 flex items-center justify-center text-sm text-slate-400"
+           x-show="!cameraTrack || cameraOff">
+        <span x-text="cameraOff ? '摄像头已关闭' : '摄像头未开启'"></span>
+      </div>
+
+      <!-- 预览右下角全屏按钮（低透明度、大触控区） -->
+      <button class="absolute bottom-3 right-3 z-10 inline-flex h-14 w-14 items-center justify-center rounded-full border border-white/15 bg-black/55 text-xl text-white opacity-50 backdrop-blur-sm transition-opacity hover:opacity-100 focus:opacity-100 active:opacity-100 disabled:opacity-20"
+              x-show="!hostFullscreen"
+              :disabled="status === 'loading' || status === 'error'"
+              title="全屏" aria-label="全屏"
+              @click="toggleHostFullscreen()">
+        <i class="fa-solid fa-expand"></i>
+      </button>
+
+      <!-- 全屏状态下的悬浮操作 -->
+      <div class="absolute bottom-5 left-1/2 -translate-x-1/2 flex items-center gap-2.5"
+           x-show="hostFullscreen" x-cloak>
+        <button class="inline-flex items-center gap-2 rounded-lg border border-white/20 bg-black/75 px-4 py-2 text-sm text-white hover:bg-black"
+                @click="exitHostFullscreen()">
+          <i class="fa-solid fa-compress"></i>
+          <span>退出全屏</span>
+        </button>
+        <button class="inline-flex items-center gap-2 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-50 px-4 py-2 text-sm font-medium text-white"
+                :disabled="ending"
+                @click="endLive()">
+          <i class="fa-solid fa-stop"></i>
+          <span x-text="ending ? '正在结束...' : '结束直播'"></span>
+        </button>
+      </div>
+    </div>
+
+    <!-- 四个常驻操作按钮 -->
+    <section class="space-y-2" x-show="status !== 'ended'">
+      <div class="grid grid-cols-4 gap-1.5 sm:gap-2">
+        <button class="flex flex-col items-center justify-center gap-1 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:bg-emerald-400 disabled:opacity-40 px-1 py-2.5 text-[11px] sm:text-xs font-semibold leading-none text-white"
+                :disabled="starting || live || status === 'loading' || status === 'error' || status === 'ended' || !sessionKey || !e2eeSupported || keyMissing"
+                @click="startLive()">
+          <i class="fa-solid fa-tower-broadcast text-base"></i>
+          <span class="whitespace-nowrap" x-text="starting ? '开播中...' : '开始直播'"></span>
+        </button>
+        <button class="flex flex-col items-center justify-center gap-1 rounded-xl bg-red-600 hover:bg-red-500 active:bg-red-400 disabled:opacity-40 px-1 py-2.5 text-[11px] sm:text-xs font-semibold leading-none text-white"
+                :disabled="ending || status === 'loading' || status === 'error' || status === 'ended' || !sessionKey"
+                @click="endLive()">
+          <i class="fa-solid fa-stop text-base"></i>
+          <span class="whitespace-nowrap" x-text="ending ? '结束中...' : '结束直播'"></span>
+        </button>
+        <button class="flex flex-col items-center justify-center gap-1 rounded-xl border px-1 py-2.5 text-[11px] sm:text-xs font-medium leading-none disabled:opacity-40"
+                :class="micMuted ? 'border-amber-700 bg-amber-950/60 text-amber-300' : 'border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800'"
+                :disabled="!live || !micTrack"
+                @click="toggleMute()">
+          <i class="fa-solid text-base" :class="micMuted ? 'fa-microphone-slash' : 'fa-microphone'"></i>
+          <span class="whitespace-nowrap" x-text="micMuted ? '取消静音' : '静音'"></span>
+        </button>
+        <button class="flex flex-col items-center justify-center gap-1 rounded-xl border px-1 py-2.5 text-[11px] sm:text-xs font-medium leading-none disabled:opacity-40"
+                :class="cameraOff ? 'border-amber-700 bg-amber-950/60 text-amber-300' : 'border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800'"
+                :disabled="!live || cameraBusy"
+                @click="toggleCamera()">
+          <i class="fa-solid text-base" :class="cameraBusy ? 'fa-spinner fa-spin' : (cameraOff ? 'fa-video-slash' : 'fa-video')"></i>
+          <span class="whitespace-nowrap" x-text="cameraBusy ? '切换中...' : (cameraOff ? '开启摄像头' : '关闭摄像头')"></span>
+        </button>
+      </div>
+
+      <!-- 设置抽屉入口 -->
+      <button class="w-full flex items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900 px-3 py-2 text-sm hover:bg-slate-800 active:bg-slate-700"
+              @click="settingsOpen = true">
+        <span class="flex shrink-0 items-center gap-2">
+          <i class="fa-solid fa-sliders text-slate-400"></i>
+          <span>直播设置</span>
+        </span>
+        <span class="flex min-w-0 items-center gap-1.5 text-xs text-slate-500">
+          <span class="truncate" x-text="settingsSummary()"></span>
+          <i class="fa-solid fa-chevron-up"></i>
+        </span>
+      </button>
+    </section>
+
+    <!-- 直播设置抽屉（底部弹出，带展开/收起动画） -->
+    <div class="fixed inset-0 z-50" x-cloak
+         :style="{ opacity: settingsOpen ? 1 : 0, pointerEvents: settingsOpen ? 'auto' : 'none', transition: 'opacity 200ms ease-out' }">
+      <div class="absolute inset-0 bg-black/60"
+           @click="settingsOpen = false" @touchmove.prevent @wheel.prevent></div>
+      <div class="absolute inset-x-0 bottom-0 max-h-[85vh] overflow-y-auto overscroll-contain rounded-t-2xl border-t border-slate-700 bg-slate-900 p-4 pb-6 shadow-2xl space-y-4"
+           :style="{ transform: settingsOpen ? 'translateY(0)' : 'translateY(100%)', transition: 'transform 200ms ease-out' }"
+           @touchmove.stop @wheel.stop>
+        <div class="flex items-center justify-between">
+          <h2 class="text-sm font-medium">直播设置</h2>
+          <button class="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-700 text-slate-300 hover:bg-slate-800"
+                  aria-label="关闭设置" @click="settingsOpen = false">
+            <i class="fa-solid fa-xmark"></i>
+          </button>
+        </div>
+
+        <!-- 三档画质 -->
+        <div class="space-y-2">
+          <p class="text-xs text-slate-400">画质</p>
+          <div class="grid grid-cols-3 gap-1.5 rounded-xl border border-slate-700 p-1 text-xs">
+            <button type="button" class="rounded-lg py-2 text-center transition disabled:opacity-40"
+                    :class="quality === 'sd' ? 'bg-slate-700 text-slate-100' : 'text-slate-400 hover:text-slate-200'"
+                    :disabled="starting || cameraBusy" @click="setQuality('sd')">标清 360p</button>
+            <button type="button" class="rounded-lg py-2 text-center transition disabled:opacity-40"
+                    :class="quality === 'hd' ? 'bg-slate-700 text-slate-100' : 'text-slate-400 hover:text-slate-200'"
+                    :disabled="starting || cameraBusy" @click="setQuality('hd')">高清 720p</button>
+            <button type="button" class="rounded-lg py-2 text-center transition disabled:opacity-40"
+                    :class="quality === 'fhd' ? 'bg-slate-700 text-slate-100' : 'text-slate-400 hover:text-slate-200'"
+                    :disabled="starting || cameraBusy" @click="setQuality('fhd')">超清 1080p</button>
+          </div>
+        </div>
+
+        <!-- 摄像头 / 麦克风 / 画面比例 / 裁切 / 滤镜 -->
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <label class="flex flex-col gap-1 text-xs text-slate-400">
+            <span>摄像头</span>
+            <select x-ref="cameraSelect" :value="videoDeviceId" @change="setDevice($event.target.value)"
+                    :disabled="starting || cameraBusy"
+                    class="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-sm text-slate-200 outline-none focus:border-sky-500 disabled:opacity-50">
+              <option value="">默认摄像头</option>
+              <template x-for="d in videoDevices" :key="d.id">
+                <option :value="d.id" x-text="d.label"></option>
+              </template>
+            </select>
+          </label>
+          <label class="flex flex-col gap-1 text-xs text-slate-400">
+            <span>麦克风</span>
+            <select x-ref="micSelect" :value="audioDeviceId" @change="setAudioDevice($event.target.value)"
+                    :disabled="starting || cameraBusy || audioBusy"
+                    class="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-sm text-slate-200 outline-none focus:border-sky-500 disabled:opacity-50">
+              <option value="">默认麦克风</option>
+              <template x-for="d in audioDevices" :key="d.id">
+                <option :value="d.id" x-text="d.label"></option>
+              </template>
+            </select>
+          </label>
+          <label class="flex flex-col gap-1 text-xs text-slate-400">
+            <span>画面比例</span>
+            <select :value="aspect" @change="setAspect($event.target.value)"
+                    :disabled="starting || cameraBusy"
+                    class="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-sm text-slate-200 outline-none focus:border-sky-500 disabled:opacity-50">
+              <option value="16:9">横屏 16:9</option>
+              <option value="9:16">竖屏 9:16</option>
+              <option value="1:1">方形 1:1</option>
+            </select>
+          </label>
+          <label class="flex flex-col gap-1 text-xs text-slate-400">
+            <span>填充方式</span>
+            <select :value="cropMode" @change="setCrop($event.target.value)"
+                    class="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-sm text-slate-200 outline-none focus:border-sky-500">
+              <option value="contain">完整显示</option>
+              <option value="cover">裁切填满</option>
+            </select>
+          </label>
+          <label class="flex flex-col gap-1 text-xs text-slate-400">
+            <span>滤镜</span>
+            <select :value="filterName" @change="setFilter($event.target.value)"
+                    class="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-sm text-slate-200 outline-none focus:border-sky-500">
+              <option value="none">原图</option>
+              <option value="warm">暖色</option>
+              <option value="cool">冷色</option>
+              <option value="mono">黑白</option>
+              <option value="retro">复古</option>
+              <option value="vivid">鲜艳</option>
+              <option value="soft">柔和</option>
+            </select>
+          </label>
+        </div>
+
+        <p class="text-[11px] leading-relaxed text-slate-500">
+          直播中也可以调整摄像头、画质和画面比例。
+        </p>
+      </div>
+    </div>
+
+    <!-- 缺少本场加密密钥时的恢复 -->
+    <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+         x-show="keyMissing" x-cloak>
+      <div class="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900 p-5 shadow-2xl space-y-4">
+        <div>
+          <h2 class="text-lg font-semibold">需要恢复加密密钥</h2>
+          <p class="text-sm text-slate-400 mt-1">当前设备没有本场直播的加密密钥。请粘贴原观看链接或密钥恢复，也可以结束当前直播并重新开播。</p>
+        </div>
+        <form class="space-y-3" @submit.prevent="restoreKeyFromInput()">
+          <input x-model.trim="keyInput" autocomplete="off" placeholder="粘贴观看链接或加密密钥" required
+                 class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm outline-none focus:border-sky-500">
+          <p class="text-sm text-red-400" x-show="keyError" x-text="keyError"></p>
+          <div class="flex flex-wrap gap-2">
+            <button type="submit" class="rounded-lg bg-sky-600 hover:bg-sky-500 px-4 py-2 text-sm font-medium">恢复并继续</button>
+            <button type="button" :disabled="restarting" @click="restartSessionWithNewKey()"
+                    class="rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-50 px-4 py-2 text-sm font-medium text-white">
+              <span x-text="restarting ? '正在重新开播...' : '结束并重新开播'"></span>
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- 已结束提示 -->
+    <section class="rounded-2xl border border-slate-800 bg-slate-900 p-6 text-center space-y-3"
+             x-show="status === 'ended'">
+      <h2 class="text-lg font-medium">
+        直播已结束
+        <span class="align-middle rounded border border-amber-900 bg-amber-950/60 px-1.5 py-0.5 text-[10px] font-normal leading-none text-amber-300">开发版</span>
+      </h2>
+      <p class="text-sm text-slate-400">直播已结束，本次观看链接已失效。刷新页面或重新进入会生成新的观看链接。</p>
+      <button class="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 px-4 py-2 text-sm font-medium"
+              @click="leaveToHome()">
+        <i class="fa-solid fa-house"></i>
+        <span>返回首页</span>
+      </button>
+    </section>
+
+    <!-- 主播互动 / 聊天 -->
+    <section class="rounded-2xl border border-slate-800 bg-slate-900 p-3 sm:p-4 space-y-2.5"
+             x-show="status !== 'ended'">
+      <div x-ref="chatBox" class="h-44 sm:h-48 overflow-y-auto rounded-lg border border-slate-800 bg-slate-950 p-3 space-y-1.5">
+        <p class="text-sm text-slate-500" x-show="!messages.length">还没有消息，和观众打个招呼吧</p>
+        <template x-for="m in messages" :key="m.id">
+          <div class="text-sm break-words">
+            <span class="font-medium" :class="m.role === 'host' ? 'text-amber-300' : 'text-sky-400'"
+                  x-text="senderName(m) + '：'"></span>
+            <span x-show="m.type === 'feedback'"
+                  class="rounded bg-amber-950 px-1.5 py-0.5 text-xs text-amber-300"
+                  x-text="m.text"></span>
+            <span x-show="m.type !== 'feedback'"
+                  class="text-slate-200 whitespace-pre-wrap" x-text="m.text"></span>
+          </div>
+        </template>
+      </div>
+      <!-- emoji 单行横向滚动 -->
+      <div class="no-scrollbar flex flex-nowrap items-center gap-1.5 overflow-x-auto pb-0.5">
+        <template x-for="e in emojis" :key="e">
+          <button type="button" class="shrink-0 rounded-lg border border-slate-700 hover:bg-slate-800 px-2.5 py-1 text-lg leading-none"
+                  @click="sendEmoji(e)" x-text="e"></button>
+        </template>
+      </div>
+      <form class="flex gap-2" @submit.prevent="sendChat()">
+        <input x-model="chatText" maxlength="200" placeholder="以主播身份说点什么..."
+               class="flex-1 min-w-0 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-base sm:text-sm outline-none focus:border-sky-500">
+        <button type="submit" class="shrink-0 rounded-lg bg-sky-600 hover:bg-sky-500 px-4 py-2 text-sm font-medium">发送</button>
+      </form>
+      <p class="text-xs text-red-400" x-show="chatError" x-text="chatError"></p>
+    </section>
+
+    <p class="text-center text-xs leading-relaxed text-slate-500">
+      本应用仅支持 Chrome 浏览器；如遇到画面模糊、黑屏或无法播放，请到各大应用商店搜索 Chrome 进行安装后重试。
+    </p>
+
+    <!-- 可折叠观众侧边栏 -->
+    <button x-show="!sidebarOpen && status !== 'ended'" x-cloak
+            class="fixed right-0 top-1/2 z-40 -translate-y-1/2 rounded-l-xl border border-r-0 border-slate-700 bg-slate-900 px-2 py-3 text-xs text-slate-300 shadow-xl hover:bg-slate-800"
+            title="展开在线观众"
+            @click="sidebarOpen = true">
+      <i class="fa-solid fa-users"></i>
+      <span class="mt-1 block rounded bg-slate-800 px-1 text-center text-[11px] leading-5" x-text="count"></span>
+    </button>
+
+    <!-- 侧边栏遮罩：点击空白处收起 -->
+    <div x-show="sidebarOpen && status !== 'ended'" x-cloak
+         class="fixed inset-0 z-30 bg-black/40"
+         @click="sidebarOpen = false" @touchmove.prevent @wheel.prevent></div>
+
+    <aside x-show="sidebarOpen && status !== 'ended'" x-cloak
+           class="fixed inset-y-0 right-0 z-40 flex w-80 max-w-[85vw] flex-col border-l border-slate-800 bg-slate-900 shadow-2xl"
+           @touchmove.stop @wheel.stop>
+      <div class="flex items-center justify-between border-b border-slate-800 px-4 py-3">
+        <h2 class="text-sm font-medium">观众与黑名单</h2>
+        <button class="rounded-md border border-slate-700 px-2 py-1 text-xs hover:bg-slate-800"
+                @click="sidebarOpen = false">收起</button>
+      </div>
+      <div class="flex-1 overflow-y-auto overscroll-contain p-4 space-y-5">
+        <section class="space-y-2">
+          <div class="flex items-center justify-between">
+            <h3 class="text-xs font-medium text-slate-300">在线观众 (<span x-text="count"></span>)</h3>
+          </div>
+          <p class="text-sm text-slate-500" x-show="!viewers.length">暂无观众</p>
+          <ul class="space-y-2">
+            <template x-for="v in viewers" :key="v.viewer_id">
+              <li class="flex items-center justify-between gap-3 rounded-lg border border-slate-800 bg-slate-950 px-3 py-2">
+                <span class="text-sm truncate" x-text="v.nickname"></span>
+                <button class="shrink-0 rounded-md border border-red-900 px-2.5 py-1 text-xs text-red-300 hover:bg-red-950"
+                        @click="kick(v.viewer_id, v.nickname)">踢出</button>
+              </li>
+            </template>
+          </ul>
+        </section>
+
+        <section class="space-y-2 border-t border-slate-800 pt-4">
+          <div class="flex items-center justify-between">
+            <h3 class="text-xs font-medium text-slate-300">本场黑名单 (<span x-text="bans.length"></span>)</h3>
+          </div>
+          <p class="text-[11px] leading-relaxed text-slate-500">拉黑仅限本场直播；结束直播或重新进入直播页生成新场次后会重置。解除后观众可重新通过观看链接进入。</p>
+          <p class="text-sm text-slate-500" x-show="!bans.length">暂无黑名单</p>
+          <ul class="space-y-2">
+            <template x-for="b in bans" :key="b.viewer_id">
+              <li class="flex items-center justify-between gap-3 rounded-lg border border-slate-800 bg-slate-950 px-3 py-2">
+                <span class="text-sm truncate" x-text="b.nickname"></span>
+                <button class="shrink-0 rounded-md border border-sky-800 px-2.5 py-1 text-xs text-sky-300 hover:bg-sky-950"
+                        @click="unban(b.viewer_id, b.nickname)">恢复</button>
+              </li>
+            </template>
+          </ul>
+        </section>
+      </div>
+    </aside>
+  </div>
+
+  <style>
+    [x-cloak] { display: none !important; }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+  </style>
+  <script>
+    function upstreamApp() {
+      return {
+        sessionId: '',
+        watchUrl: '',
+        sessionKey: '',
+        e2eeSupported: false,
+        verifierReady: false,
+        e2eeWorker: null,
+        keyMissing: false,
+        keyInput: '',
+        keyError: '',
+        restarting: false,
+        status: 'loading',
+        live: false,
+        inited: false,
+        enterStarted: false,
+        previewError: '',
+        cameraTrack: null,
+        micTrack: null,
+        cameraOff: false,
+        micMuted: false,
+        cameraBusy: false,
+        audioBusy: false,
+        hostFullscreen: false,
+        room: null,
+        starting: false,
+        ending: false,
+        sharing: false,
+        copied: false,
+        quality: 'hd',
+        filterName: 'none',
+        aspect: '16:9',
+        cropMode: 'contain',
+        videoDevices: [],
+        videoDeviceId: '',
+        audioDevices: [],
+        audioDeviceId: '',
+        filters: window.LIVE_FILTERS || [],
+        qualities: {
+          sd: { width: 640, height: 360, fps: 24, bitrate: 800000 },
+          hd: { width: 1280, height: 720, fps: 30, bitrate: 2500000 },
+          fhd: { width: 1920, height: 1080, fps: 30, bitrate: 5000000 }
+        },
+        viewers: [],
+        count: 0,
+        bans: [],
+        sidebarOpen: false,
+        settingsOpen: false,
+        messages: [],
+        chatText: '',
+        chatError: '',
+        emojis: ['👍', '👏', '😂', '❤️', '🔥', '🎉', '😮', '🙏'],
+        ws: null,
+        wsToken: '',
+        wsRoom: '',
+        wsRetryTimer: null,
+        error: '',
+        stateTimer: null,
+        leaving: false,
+        lifecycleBound: false,
+
+        init() {
+          if (this.inited) return;
+          this.inited = true;
+          this.e2eeSupported = !!window.LivekitClient && window.isE2EESupported();
+          if (!window.LivekitClient) {
+            this.error = '页面资源加载失败，请刷新重试。';
+          } else if (!this.e2eeSupported) {
+            this.error = '当前浏览器不支持加密直播，请使用新版 Chrome 打开。';
+          }
+          try {
+            this.quality = 'hd';
+            const savedFilter = localStorage.getItem('live_xn_filter');
+            if (this.filters.some(f => f.id === savedFilter)) this.filterName = savedFilter;
+            const savedAspect = localStorage.getItem('live_xn_aspect');
+            if (['16:9', '9:16', '1:1'].includes(savedAspect)) this.aspect = savedAspect;
+            const savedCrop = localStorage.getItem('live_xn_crop');
+            if (savedCrop === 'cover' || savedCrop === 'contain') this.cropMode = savedCrop;
+            this.videoDeviceId = localStorage.getItem('live_xn_camera') || '';
+            this.audioDeviceId = localStorage.getItem('live_xn_microphone') || '';
+          } catch (_) {}
+          this.$watch('sidebarOpen', () => this.syncBodyScroll());
+          this.$watch('settingsOpen', () => this.syncBodyScroll());
+          this.bindLifecycle();
+          this.startPreview().catch(() => {});
+          this.enterSession().catch(() => {});
+          this.stateTimer = setInterval(() => {
+            if (this.sessionId && !this.leaving) {
+              this.refreshState().catch(() => {});
+            }
+          }, 2000);
+        },
+
+        bindLifecycle() {
+          if (this.lifecycleBound) return;
+          this.lifecycleBound = true;
+          window.addEventListener('pagehide', () => {
+            if (!this.sessionId || this.leaving || this.status === 'ended') return;
+            const url = '/api/host/pause?session_id=' + encodeURIComponent(this.sessionId);
+            if (navigator.sendBeacon) {
+              navigator.sendBeacon(url);
+            } else {
+              try {
+                fetch(url, { method: 'POST', credentials: 'same-origin', keepalive: true });
+              } catch (_) {}
+            }
+          });
+          window.addEventListener('pageshow', (event) => {
+            if (event.persisted) location.reload();
+          });
+          document.addEventListener('fullscreenchange', () => {
+            this.hostFullscreen = document.fullscreenElement === this.$refs.previewPlayer;
+          });
+          if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
+            navigator.mediaDevices.addEventListener('devicechange', () => {
+              this.refreshVideoDevices().catch(() => {});
+            });
+          }
+        },
+
+        syncBodyScroll() {
+          window.lockBodyScroll(!!(this.sidebarOpen || this.settingsOpen));
+        },
+
+        statusLabel() {
+          if (this.live) return '直播中';
+          if (this.status === 'ended') return '已结束';
+          if (this.status === 'loading') return '加载中';
+          if (this.status === 'error') return '加载失败';
+          return '未开播';
+        },
+
+        settingsSummary() {
+          const q = { sd: '360p', hd: '720p', fhd: '1080p' }[this.quality] || '720p';
+          const f = (this.filters.find(x => x.id === this.filterName) || {}).label || '原图';
+          const c = this.cropMode === 'cover' ? '裁切' : '完整';
+          return q + ' · ' + this.aspect + ' · ' + c + ' · ' + f;
+        },
+
+        videoConstraints() {
+          const q = this.qualities[this.quality] || this.qualities.hd;
+          let width = q.width;
+          let height = q.height;
+          if (this.aspect === '9:16') {
+            width = q.height;
+            height = q.width;
+          } else if (this.aspect === '1:1') {
+            width = q.height;
+            height = q.height;
+          }
+          const constraints = {
+            width: { ideal: width },
+            height: { ideal: height },
+            aspectRatio: { ideal: window.liveAspectRatio(this.aspect) },
+            frameRate: { ideal: q.fps }
+          };
+          if (this.videoDeviceId) {
+            constraints.deviceId = { ideal: this.videoDeviceId };
+          }
+          return constraints;
+        },
+
+        videoEncodingOptions() {
+          const q = this.qualities[this.quality] || this.qualities.hd;
+          return { maxBitrate: q.bitrate, maxFramerate: q.fps };
+        },
+
+        publishLocalTrack(room, track) {
+          if (track.kind === 'video') {
+            return room.localParticipant.publishTrack(track, {
+              videoEncoding: this.videoEncodingOptions()
+            });
+          }
+          return room.localParticipant.publishTrack(track);
+        },
+
+        previewContainerStyle() {
+          // 主播页限制预览高度，竖屏时也给下方常驻按钮留出空间；需要看大画面可用全屏
+          return window.livePlayerStyle(this.aspect, this.hostFullscreen, 50);
+        },
+
+        previewVideoStyle() {
+          return window.liveVideoStyle(this.filterName, this.cropMode === 'cover');
+        },
+
+        async toggleHostFullscreen() {
+          this.error = '';
+          try {
+            if (document.fullscreenElement) {
+              await document.exitFullscreen();
+              return;
+            }
+            const el = this.$refs.previewPlayer;
+            if (!el || !el.requestFullscreen) throw new Error('当前浏览器不支持全屏');
+            await el.requestFullscreen();
+          } catch (e) {
+            this.error = '无法进入全屏，请检查浏览器设置后重试';
+          }
+        },
+
+        exitHostFullscreen() {
+          if (!document.fullscreenElement) return;
+          try {
+            const p = document.exitFullscreen();
+            if (p && p.catch) p.catch(() => {});
+          } catch (_) {}
+        },
+
+        async enterSession() {
+          if (this.enterStarted) return;
+          this.enterStarted = true;
+          if (!this.e2eeSupported) return;
+          this.error = '';
+          try {
+            // 刷新/重新加载时恢复当前有效场次；只有场次已结束或过期才由后端新建
+            const data = await apiFetch('/api/host/session', { method: 'POST' });
+            this.applyState(data);
+            if (this.status !== 'ended') {
+              if (this.ensureSessionKey(data)) {
+                await this.syncKeyVerifier();
+              }
+              await this.notifyMediaState().catch(() => {});
+            }
+          } catch (e) {
+            this.error = e.message || String(e);
+            this.status = 'error';
+            if (e.code === 401) location.href = '/login?next=/upstream';
+          }
+        },
+
+        ensureSessionKey(data) {
+          if (!this.sessionId || !this.e2eeSupported) {
+            this.sessionKey = '';
+            this.keyMissing = false;
+            return false;
+          }
+          let key = window.loadHostE2EEKey(this.sessionId);
+          if (key) {
+            this.sessionKey = key;
+            this.keyMissing = false;
+            this.keyError = '';
+            return true;
+          }
+          if (data && data.created) {
+            try {
+              key = window.generateE2EEKey();
+            } catch (e) {
+              this.error = '当前浏览器无法生成加密密钥，请使用新版 Chrome 打开。';
+              return false;
+            }
+            if (!window.saveHostE2EEKey(this.sessionId, key)) {
+              this.error = '无法保存本地加密密钥，请检查浏览器存储权限后重试。';
+              return false;
+            }
+            this.sessionKey = key;
+            this.keyMissing = false;
+            this.keyError = '';
+            return true;
+          }
+          this.sessionKey = '';
+          this.keyMissing = true;
+          this.keyError = '';
+          return false;
+        },
+
+        async syncKeyVerifier() {
+          if (!this.sessionId || !this.sessionKey || !this.e2eeSupported) {
+            this.verifierReady = false;
+            return false;
+          }
+          try {
+            const verifier = await window.computeE2EEVerifier(this.sessionKey);
+            if (!verifier) throw new Error('无法生成密钥校验值');
+            await apiFetch(
+              '/api/host/e2ee?session_id=' + encodeURIComponent(this.sessionId),
+              { method: 'POST', body: JSON.stringify({ verifier }) }
+            );
+            this.verifierReady = true;
+            return true;
+          } catch (e) {
+            this.verifierReady = false;
+            this.error = e.code ? (e.message || '直播尚未准备好，请稍后重试') : '直播尚未准备好，请稍后重试';
+            return false;
+          }
+        },
+
+        async restoreKeyFromInput() {
+          const key = window.normalizeE2EEKey(this.keyInput);
+          if (!key) {
+            this.keyError = '密钥格式不正确，请粘贴主播分享的完整观看链接或加密密钥。';
+            return;
+          }
+          this.sessionKey = key;
+          const ok = await this.syncKeyVerifier();
+          if (!ok) {
+            this.sessionKey = '';
+            this.keyError = '密钥校验失败，请稍后重试。';
+            return;
+          }
+          if (!window.saveHostE2EEKey(this.sessionId, key)) {
+            this.keyError = '无法保存本地加密密钥，请检查浏览器存储权限。';
+            return;
+          }
+          this.keyMissing = false;
+          this.keyInput = '';
+          this.keyError = '';
+        },
+
+        async restartSessionWithNewKey() {
+          if (this.restarting) return;
+          this.restarting = true;
+          this.error = '';
+          try {
+            const oldSessionId = this.sessionId;
+            this.cleanupHostWs();
+            await this.disconnectRoom();
+            this.live = false;
+            this.sessionId = '';
+            this.watchUrl = '';
+            const data = await apiFetch('/api/host/enter', { method: 'POST' });
+            this.applyState(data);
+            if (oldSessionId) {
+              try { localStorage.removeItem('live_xn_e2ee_key:' + oldSessionId); } catch (_) {}
+            }
+            const key = window.generateE2EEKey();
+            if (!window.saveHostE2EEKey(data.session_id, key)) {
+              throw new Error('无法保存本地加密密钥，请检查浏览器存储权限后重试。');
+            }
+            this.sessionKey = key;
+            this.verifierReady = false;
+            this.keyMissing = false;
+            this.keyInput = '';
+            this.keyError = '';
+            await this.syncKeyVerifier();
+            await this.notifyMediaState().catch(() => {});
+          } catch (e) {
+            this.error = e.code ? (e.message || '重新开播失败，请稍后重试') : (e.message || '重新开播失败，请稍后重试');
+          } finally {
+            this.restarting = false;
+          }
+        },
+
+        applyState(data) {
+          if (!data) return;
+          if (this.sessionId && data.session_id && data.session_id !== this.sessionId) return;
+          if (!this.sessionId && data.session_id) this.sessionId = data.session_id;
+          if (data.status === 'ended') {
+            this.handleEnded();
+            return;
+          }
+          if (data.status) this.status = data.status;
+          if (data.watch_url) this.watchUrl = data.watch_url;
+          if (Array.isArray(data.viewers)) this.viewers = data.viewers;
+          if (typeof data.count === 'number') this.count = data.count;
+          if (Array.isArray(data.bans)) this.bans = data.bans;
+          if (data.room && data.ws_token) {
+            this.wsRoom = data.room;
+            this.wsToken = data.ws_token;
+            this.connectHostWs();
+          }
+        },
+
+        updatePreviewVideo() {
+          const video = this.$refs.preview;
+          if (!video) return;
+          if (!this.cameraTrack || this.cameraOff) {
+            video.srcObject = null;
+            return;
+          }
+          video.srcObject = new MediaStream([this.cameraTrack]);
+          video.muted = true;
+          video.play().catch(() => {});
+        },
+
+        audioConstraints() {
+          const constraints = {
+            echoCancellation: { ideal: true },
+            noiseSuppression: { ideal: true },
+            autoGainControl: { ideal: true }
+          };
+          if (this.audioDeviceId) {
+            constraints.deviceId = { ideal: this.audioDeviceId };
+          }
+          return constraints;
+        },
+
+        async startPreview() {
+          this.stopPreview();
+          try {
+            const stream = await navigator.mediaDevices.getUserMedia({
+              video: this.cameraOff ? false : this.videoConstraints(),
+              audio: this.audioConstraints()
+            });
+            this.cameraTrack = stream.getVideoTracks()[0] || null;
+            this.micTrack = stream.getAudioTracks()[0] || null;
+            if (this.micTrack) this.micTrack.enabled = !this.micMuted;
+            if (!this.cameraOff && !this.cameraTrack) this.cameraOff = true;
+            this.updatePreviewVideo();
+            this.previewError = '';
+            await this.refreshVideoDevices();
+          } catch (e) {
+            this.previewError = '无法打开摄像头或麦克风，请检查权限和设备后重试';
+            throw e;
+          }
+        },
+
+        stopPreview() {
+          if (this.cameraTrack) {
+            try { this.cameraTrack.stop(); } catch (_) {}
+            this.cameraTrack = null;
+          }
+          if (this.micTrack) {
+            try { this.micTrack.stop(); } catch (_) {}
+            this.micTrack = null;
+          }
+          const video = this.$refs.preview;
+          if (video) video.srcObject = null;
+        },
+
+        async ensurePreview() {
+          const micOk = this.micTrack && this.micTrack.readyState === 'live';
+          const camOk = this.cameraOff || (this.cameraTrack && this.cameraTrack.readyState === 'live');
+          if (!micOk || !camOk) {
+            await this.startPreview();
+          }
+        },
+
+        syncDeviceSelect() {
+          this.$nextTick(() => {
+            const cam = this.$refs.cameraSelect;
+            if (cam) cam.value = this.videoDeviceId || '';
+            const mic = this.$refs.micSelect;
+            if (mic) mic.value = this.audioDeviceId || '';
+          });
+        },
+
+        async refreshVideoDevices() {
+          if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
+          try {
+            const devices = await navigator.mediaDevices.enumerateDevices();
+            const list = devices
+              .filter(d => d.kind === 'videoinput')
+              .map((d, i) => ({ id: d.deviceId, label: d.label || ('摄像头 ' + (i + 1)) }));
+            this.videoDevices = list;
+            if (this.videoDeviceId && !list.some(d => d.id === this.videoDeviceId)) {
+              this.videoDeviceId = '';
+            }
+            if (!this.videoDeviceId && this.cameraTrack) {
+              const settings = this.cameraTrack.getSettings ? this.cameraTrack.getSettings() : {};
+              if (settings.deviceId && list.some(d => d.id === settings.deviceId)) {
+                this.videoDeviceId = settings.deviceId;
+              }
+            }
+            const audioList = devices
+              .filter(d => d.kind === 'audioinput')
+              .map((d, i) => ({ id: d.deviceId, label: d.label || ('麦克风 ' + (i + 1)) }));
+            this.audioDevices = audioList;
+            if (this.audioDeviceId && !audioList.some(d => d.id === this.audioDeviceId)) {
+              this.audioDeviceId = '';
+            }
+            if (!this.audioDeviceId && this.micTrack) {
+              const settings = this.micTrack.getSettings ? this.micTrack.getSettings() : {};
+              if (settings.deviceId && audioList.some(d => d.id === settings.deviceId)) {
+                this.audioDeviceId = settings.deviceId;
+              }
+            }
+            this.syncDeviceSelect();
+          } catch (_) {}
+        },
+
+        async setQuality(q) {
+          if (this.starting || this.cameraBusy || !this.qualities[q] || q === this.quality) return;
+          const old = this.quality;
+          this.quality = q;
+          if (this.live) {
+            const ok = await this.switchVideoLive();
+            if (!ok) {
+              this.quality = old;
+              return;
+            }
+          } else {
+            this.startPreview().catch(() => {});
+          }
+        },
+
+        async setAspect(a) {
+          if (this.starting || this.cameraBusy || a === this.aspect || !['16:9', '9:16', '1:1'].includes(a)) return;
+          const old = this.aspect;
+          this.aspect = a;
+          if (this.live) {
+            const ok = await this.switchVideoLive();
+            if (!ok) {
+              this.aspect = old;
+              await this.notifyMediaState().catch(() => {});
+              return;
+            }
+            await this.notifyMediaState().catch(() => {});
+          } else {
+            this.startPreview().catch(() => {});
+            this.notifyMediaState().catch(() => {});
+          }
+          try { localStorage.setItem('live_xn_aspect', a); } catch (_) {}
+        },
+
+        async setDevice(id) {
+          if (this.starting || this.cameraBusy || id === this.videoDeviceId) return;
+          const old = this.videoDeviceId;
+          this.videoDeviceId = id || '';
+          if (this.live) {
+            if (!this.cameraOff) {
+              const ok = await this.switchVideoLive();
+              if (!ok) {
+                this.videoDeviceId = old;
+                this.syncDeviceSelect();
+                return;
+              }
+            }
+          } else {
+            this.startPreview().catch(() => {});
+          }
+          this.syncDeviceSelect();
+          try { localStorage.setItem('live_xn_camera', this.videoDeviceId); } catch (_) {}
+        },
+
+        async setAudioDevice(id) {
+          if (this.starting || this.cameraBusy || this.audioBusy || id === this.audioDeviceId) return;
+          const oldId = this.audioDeviceId;
+          this.audioDeviceId = id || '';
+          this.audioBusy = true;
+          this.error = '';
+          let newTrack = null;
+          let oldReleased = false;
+          try {
+            const stream = await navigator.mediaDevices.getUserMedia({
+              audio: this.audioConstraints(),
+              video: false
+            });
+            newTrack = stream.getAudioTracks()[0] || null;
+            if (!newTrack) throw new Error('未获取到麦克风');
+            newTrack.enabled = !this.micMuted;
+            const room = this.room;
+            const oldTrack = this.micTrack;
+            if (this.live && room) {
+              if (oldTrack) {
+                try { await room.localParticipant.unpublishTrack(oldTrack, true); } catch (_) {}
+                try { oldTrack.stop(); } catch (_) {}
+                oldReleased = true;
+              }
+              await this.publishLocalTrack(room, newTrack);
+              this.micTrack = newTrack;
+              newTrack = null;
+            } else {
+              if (oldTrack) {
+                try { oldTrack.stop(); } catch (_) {}
+              }
+              this.micTrack = newTrack;
+              newTrack = null;
+            }
+            await this.refreshVideoDevices();
+            try { localStorage.setItem('live_xn_microphone', this.audioDeviceId); } catch (_) {}
+          } catch (e) {
+            if (oldReleased) this.micTrack = null;
+            this.audioDeviceId = oldId;
+            this.error = '切换麦克风失败，请确认麦克风可用后重试';
+          } finally {
+            if (newTrack) {
+              try { newTrack.stop(); } catch (_) {}
+            }
+            this.audioBusy = false;
+            this.syncDeviceSelect();
+          }
+        },
+
+        setCrop(value) {
+          if (value !== 'cover' && value !== 'contain') return;
+          this.cropMode = value;
+          try { localStorage.setItem('live_xn_crop', value); } catch (_) {}
+          this.notifyMediaState().catch(() => {});
+        },
+
+        setFilter(value) {
+          if (!this.filters.some(f => f.id === value)) return;
+          this.filterName = value;
+          try { localStorage.setItem('live_xn_filter', value); } catch (_) {}
+          this.notifyMediaState().catch(() => {});
+        },
+
+        async releaseCameraTrack(track) {
+          if (!track) return;
+          const room = this.room;
+          if (room) {
+            try { await room.localParticipant.unpublishTrack(track, true); } catch (_) {}
+          }
+          try { track.stop(); } catch (_) {}
+        },
+
+        async switchVideoLive() {
+          // 直播中切换摄像头/画质/比例：先拿到新视频轨，再替换旧轨；音频和房间连接保持不变
+          if (!this.live || !this.room) return false;
+          if (this.cameraOff || !this.cameraTrack) return true;
+          if (this.cameraBusy) return false;
+          this.cameraBusy = true;
+          this.error = '';
+          let oldTrack = this.cameraTrack;
+          let oldReleased = false;
+          let newTrack = null;
+          try {
+            const constraints = this.videoConstraints();
+            let stream;
+            try {
+              stream = await navigator.mediaDevices.getUserMedia({ video: constraints, audio: false });
+            } catch (firstErr) {
+              const busy = ['NotReadableError', 'AbortError', 'TrackStartError'].includes(firstErr && firstErr.name);
+              if (!oldReleased && oldTrack && busy) {
+                // 部分移动端/摄像头不允许同时打开两路，先释放旧轨再获取
+                await this.releaseCameraTrack(oldTrack);
+                oldReleased = true;
+                stream = await navigator.mediaDevices.getUserMedia({ video: constraints, audio: false });
+              } else {
+                throw firstErr;
+              }
+            }
+            newTrack = stream.getVideoTracks()[0] || null;
+            if (!newTrack) throw new Error('未获取到摄像头画面');
+            const room = this.room;
+            if (!room || !this.live) {
+              try { newTrack.stop(); } catch (_) {}
+              return false;
+            }
+            if (!oldReleased && oldTrack) {
+              await this.releaseCameraTrack(oldTrack);
+              oldReleased = true;
+            }
+            await this.publishLocalTrack(room, newTrack);
+            this.cameraTrack = newTrack;
+            newTrack = null;
+            this.cameraOff = false;
+            this.updatePreviewVideo();
+            await this.refreshVideoDevices();
+            return true;
+          } catch (e) {
+            if (oldReleased) {
+              // 旧轨已经释放但新轨未发布成功，进入关闭摄像头状态，音频直播继续
+              this.cameraTrack = null;
+              this.cameraOff = true;
+              this.updatePreviewVideo();
+              await this.notifyMediaState().catch(() => {});
+            }
+            this.error = '调整视频设置失败，请稍后重试';
+            return false;
+          } finally {
+            if (newTrack) {
+              try { newTrack.stop(); } catch (_) {}
+            }
+            this.cameraBusy = false;
+          }
+        },
+
+        async disconnectRoom() {
+          const room = this.room;
+          const worker = this.e2eeWorker;
+          this.room = null;
+          this.e2eeWorker = null;
+          if (room) {
+            try { await room.disconnect(); } catch (_) {}
+          }
+          if (worker) {
+            try { worker.terminate(); } catch (_) {}
+          }
+        },
+
+        async startLive() {
+          if (this.starting || this.live || this.status === 'ended' || this.status === 'loading' ||
+              this.status === 'error' || !this.sessionId) return;
+          if (!this.e2eeSupported) {
+            this.error = '当前浏览器不支持加密直播，请使用新版 Chrome 打开。';
+            return;
+          }
+          if (!this.sessionKey) {
+            this.keyMissing = true;
+            return;
+          }
+          if (!this.verifierReady) {
+            const ok = await this.syncKeyVerifier();
+            if (!ok) return;
+          }
+          this.starting = true;
+          this.error = '';
+          try {
+            await this.ensurePreview();
+            await this.disconnectRoom();
+            const data = await apiFetch(
+              '/api/host/stream/start?session_id=' + encodeURIComponent(this.sessionId),
+              { method: 'POST' }
+            );
+            this.applyState(data);
+
+            const encrypted = await window.createEncryptedRoom(
+              { adaptiveStream: false, dynacast: true },
+              this.sessionKey
+            );
+            const room = encrypted.room;
+            this.e2eeWorker = encrypted.worker;
+            if (LivekitClient.RoomEvent.EncryptionError) {
+              room.on(LivekitClient.RoomEvent.EncryptionError, () => {
+                if (this.room === room) {
+                  this.error = '加密直播出现异常，请重新开始直播';
+                }
+              });
+            }
+            room.on(LivekitClient.RoomEvent.Disconnected, () => {
+              if (this.room === room) {
+                this.room = null;
+                this.live = false;
+                if (this.status !== 'ended') {
+                  this.error = '直播连接已断开，请点击“开始直播”重试';
+                }
+              }
+            });
+            await room.connect(data.livekit_url, data.host_token);
+            await room.setE2EEEnabled(true);
+            const tracks = [];
+            if (this.cameraTrack) tracks.push(this.cameraTrack);
+            if (this.micTrack) tracks.push(this.micTrack);
+            for (const track of tracks) {
+              await this.publishLocalTrack(room, track);
+            }
+            this.room = room;
+            this.live = true;
+            await this.notifyMediaState().catch(() => {});
+            await this.refreshState().catch(() => {});
+          } catch (e) {
+            this.error = e.code ? (e.message || '开始直播失败，请稍后重试') : (e.message || '开始直播失败，请检查网络或设备后重试');
+            await this.disconnectRoom();
+            this.live = false;
+            if (e.code === 410) this.handleEnded();
+          } finally {
+            this.starting = false;
+          }
+        },
+
+        toggleMute() {
+          if (!this.live || !this.micTrack) return;
+          this.micMuted = !this.micMuted;
+          this.micTrack.enabled = !this.micMuted;
+          this.notifyMediaState().catch(() => {});
+        },
+
+        async toggleCamera() {
+          if (!this.live || !this.room || this.cameraBusy) return;
+          this.cameraBusy = true;
+          this.error = '';
+          let pendingTrack = null;
+          try {
+            if (!this.cameraOff) {
+              const room = this.room;
+              const track = this.cameraTrack;
+              this.cameraTrack = null;
+              this.cameraOff = true;
+              this.updatePreviewVideo();
+              if (track) {
+                if (room) {
+                  try { await room.localParticipant.unpublishTrack(track, true); } catch (_) {}
+                }
+                try { track.stop(); } catch (_) {}
+              }
+              await this.notifyMediaState().catch(() => {});
+            } else {
+              const stream = await navigator.mediaDevices.getUserMedia({
+                video: this.videoConstraints(),
+                audio: false
+              });
+              pendingTrack = stream.getVideoTracks()[0] || null;
+              if (!pendingTrack) throw new Error('未获取到摄像头画面');
+              const room = this.room;
+              if (!room || !this.live) return;
+              await this.publishLocalTrack(room, pendingTrack);
+              this.cameraTrack = pendingTrack;
+              pendingTrack = null;
+              this.cameraOff = false;
+              this.updatePreviewVideo();
+              await this.refreshVideoDevices();
+              await this.notifyMediaState().catch(() => {});
+            }
+          } catch (e) {
+            this.error = '切换摄像头失败，请确认摄像头可用后重试';
+          } finally {
+            if (pendingTrack) {
+              try { pendingTrack.stop(); } catch (_) {}
+            }
+            this.cameraBusy = false;
+          }
+        },
+
+        async notifyMediaState() {
+          if (!this.sessionId || this.status === 'ended') return;
+          await apiFetch(
+            '/api/host/media-state?session_id=' + encodeURIComponent(this.sessionId),
+            {
+              method: 'POST',
+              body: JSON.stringify({
+                camera_enabled: !this.cameraOff,
+                mic_enabled: !this.micMuted,
+                filter: this.filterName,
+                aspect: this.aspect,
+                crop: this.cropMode === 'cover'
+              })
+            }
+          );
+        },
+
+        async endLive() {
+          if (this.ending || !this.sessionId || this.status === 'ended') return;
+          this.ending = true;
+          this.error = '';
+          try {
+            await apiFetch(
+              '/api/host/stream/end?session_id=' + encodeURIComponent(this.sessionId),
+              { method: 'POST' }
+            );
+            this.handleEnded();
+          } catch (e) {
+            this.error = e.message || String(e);
+          } finally {
+            this.ending = false;
+          }
+        },
+
+        handleEnded() {
+          if (this.status === 'ended' && !this.live && !this.room) return;
+          const oldSessionId = this.sessionId;
+          this.status = 'ended';
+          this.live = false;
+          this.watchUrl = '';
+          this.sessionKey = '';
+          this.verifierReady = false;
+          this.keyMissing = false;
+          this.keyInput = '';
+          this.keyError = '';
+          this.viewers = [];
+          this.count = 0;
+          this.bans = [];
+          this.sidebarOpen = false;
+          this.settingsOpen = false;
+          window.lockBodyScroll(false);
+          this.cameraOff = false;
+          this.micMuted = false;
+          this.cameraBusy = false;
+          this.audioBusy = false;
+          this.exitHostFullscreen();
+          this.cleanupHostWs();
+          this.disconnectRoom();
+          this.stopPreview();
+          if (oldSessionId) {
+            try { localStorage.removeItem('live_xn_e2ee_key:' + oldSessionId); } catch (_) {}
+          }
+          if (this.stateTimer) {
+            clearInterval(this.stateTimer);
+            this.stateTimer = null;
+          }
+        },
+
+        async refreshState() {
+          if (!this.sessionId) return;
+          const data = await apiFetch(
+            '/api/host/state?session_id=' + encodeURIComponent(this.sessionId)
+          );
+          if (data.status === 'ended') {
+            if (this.status !== 'ended') this.handleEnded();
+            return;
+          }
+          this.applyState(data);
+        },
+
+        shareUrl() {
+          if (!this.watchUrl || !this.sessionKey) return '';
+          return this.watchUrl + '#key=' + this.sessionKey;
+        },
+
+        canShare() {
+          return !!(
+            this.watchUrl &&
+            this.sessionKey &&
+            this.e2eeSupported &&
+            this.verifierReady &&
+            !this.keyMissing &&
+            this.status !== 'ended'
+          );
+        },
+
+        async shareWatchLink() {
+          const url = this.shareUrl();
+          if (!url || this.sharing || !this.canShare()) return;
+          this.sharing = true;
+          this.error = '';
+          const ok = await copyText(url);
+          this.sharing = false;
+          this.copied = ok;
+          if (ok) {
+            setTimeout(() => { this.copied = false; }, 2000);
+          } else {
+            this.error = '复制失败，请手动复制观看链接：' + url;
+          }
+        },
+
+        async leaveToHome() {
+          if (this.leaving) return;
+          this.leaving = true;
+          this.sidebarOpen = false;
+          this.settingsOpen = false;
+          window.lockBodyScroll(false);
+          this.exitHostFullscreen();
+          this.cleanupHostWs();
+          if (this.sessionId && this.status !== 'ended') {
+            try {
+              await apiFetch(
+                '/api/host/pause?session_id=' + encodeURIComponent(this.sessionId),
+                { method: 'POST' }
+              );
+            } catch (_) {}
+          }
+          await this.disconnectRoom();
+          this.stopPreview();
+          location.href = '/';
+        },
+
+        async kick(viewerId, nickname) {
+          this.error = '';
+          const ok = confirm('确定将“' + nickname + '”踢出直播间吗？');
+          if (!ok) return;
+          try {
+            await apiFetch(
+              '/api/host/kick?session_id=' + encodeURIComponent(this.sessionId),
+              {
+                method: 'POST',
+                body: JSON.stringify({ viewer_id: viewerId })
+              }
+            );
+            await this.refreshState();
+          } catch (e) {
+            this.error = e.message || String(e);
+          }
+        },
+
+        async unban(viewerId, nickname) {
+          this.error = '';
+          const ok = confirm('解除对“' + nickname + '”的拉黑，允许其重新进入本场直播？');
+          if (!ok) return;
+          try {
+            await apiFetch(
+              '/api/host/unban?session_id=' + encodeURIComponent(this.sessionId),
+              {
+                method: 'POST',
+                body: JSON.stringify({ viewer_id: viewerId })
+              }
+            );
+            await this.refreshState();
+          } catch (e) {
+            this.error = e.message || String(e);
+          }
+        },
+
+        connectHostWs() {
+          if (!this.wsRoom || !this.wsToken || this.status === 'ended' || this.leaving) return;
+          if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) return;
+          const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+          const url = proto + '//' + location.host + '/ws/' + encodeURIComponent(this.wsRoom) +
+            '?token=' + encodeURIComponent(this.wsToken);
+          const ws = new WebSocket(url);
+          this.ws = ws;
+          ws.onmessage = (ev) => {
+            let msg;
+            try {
+              msg = JSON.parse(ev.data);
+            } catch (e) {
+              return;
+            }
+            this.handleHostWsMessage(msg);
+          };
+          ws.onerror = () => {};
+          ws.onclose = (ev) => {
+            if (this.ws === ws) this.ws = null;
+            if (this.status === 'ended' || this.leaving) return;
+            if (ev.code === 4002) {
+              this.handleEnded();
+              return;
+            }
+            if (this.sessionId) {
+              clearTimeout(this.wsRetryTimer);
+              this.wsRetryTimer = setTimeout(() => {
+                if (this.sessionId && this.status !== 'ended' && !this.leaving) this.connectHostWs();
+              }, 3000);
+            }
+          };
+        },
+
+        cleanupHostWs() {
+          clearTimeout(this.wsRetryTimer);
+          this.wsRetryTimer = null;
+          if (this.ws) {
+            try {
+              this.ws.onclose = null;
+              this.ws.close();
+            } catch (_) {}
+            this.ws = null;
+          }
+        },
+
+        handleHostWsMessage(msg) {
+          if (!msg || !msg.type) return;
+          if (msg.type === 'history') {
+            this.messages = Array.isArray(msg.messages) ? msg.messages : [];
+            this.scrollChat();
+          } else if (msg.type === 'chat' || msg.type === 'feedback') {
+            this.messages.push(msg);
+            if (this.messages.length > 200) this.messages.splice(0, this.messages.length - 200);
+            this.scrollChat();
+          } else if (msg.type === 'presence') {
+            this.count = msg.count || 0;
+            this.viewers = Array.isArray(msg.viewers) ? msg.viewers : [];
+          } else if (msg.type === 'stream_ended') {
+            this.handleEnded();
+          }
+        },
+
+        senderName(m) {
+          return (m.nickname || '') + (m.role === 'host' ? '（主播）' : '');
+        },
+
+        scrollChat() {
+          this.$nextTick(() => {
+            const box = this.$refs.chatBox;
+            if (box) box.scrollTop = box.scrollHeight;
+          });
+        },
+
+        sendChat() {
+          const text = (this.chatText || '').trim().slice(0, 200);
+          if (!text) return;
+          if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+            this.chatError = '聊天连接未就绪，请稍候重试';
+            return;
+          }
+          this.ws.send(JSON.stringify({ type: 'chat', text: text }));
+          this.chatText = '';
+          this.chatError = '';
+        },
+
+        sendEmoji(emoji) {
+          if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+            this.chatError = '聊天连接未就绪，请稍候重试';
+            return;
+          }
+          this.ws.send(JSON.stringify({ type: 'chat', text: emoji }));
+          this.chatError = '';
+        }
+      };
+    }
+  </script>
+</body>
+</html>

@@ -1,0 +1,802 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="referrer" content="no-referrer">
+  <title>直播间 - live-xn（开发版）</title>
+  <link rel="stylesheet" href="/static/font-awesome-6-4-0/css/all.min.css">
+  <script src="/static/js/app.js"></script>
+  <script src="/static/js/tailwindcss-3.4.17.js"></script>
+  <script defer src="/static/js/livekit-client.umd.js"></script>
+  <script defer src="/static/js/alpinejs-3.x.x-cdn.min.js"></script>
+</head>
+<body class="min-h-screen bg-slate-950 text-slate-100">
+  <div class="mx-auto max-w-6xl p-3 sm:p-6 space-y-3 sm:space-y-4"
+       x-data="watchApp()">
+
+    <header class="flex items-center justify-between gap-3">
+      <div>
+        <h1 class="text-xl font-semibold">
+          直播间
+          <span class="ml-1 align-middle rounded border border-amber-900 bg-amber-950/60 px-1.5 py-0.5 text-[10px] font-normal leading-none text-amber-300">开发版</span>
+        </h1>
+        <p class="text-sm text-slate-400">
+          <span x-show="loadingLink">正在验证观看链接...</span>
+          <span x-show="!loadingLink && !ended && !kicked && missingLink">请使用完整观看链接进入</span>
+          <span x-show="!loadingLink && !ended && !kicked && !missingLink && needKey">请输入加密密钥</span>
+          <span x-show="!loadingLink && !ended && !kicked && verified && !joined">直播已就绪，请设置昵称进入直播间</span>
+          <span x-show="!loadingLink && !ended && !kicked && joined">在线观众 <span x-text="count"></span> 人</span>
+          <span x-show="kicked">你已被移出直播间</span>
+          <span x-show="ended">直播已结束</span>
+        </p>
+      </div>
+      <a href="/" class="shrink-0 inline-flex items-center gap-1.5 rounded-lg border border-slate-700 px-3 py-1.5 text-sm hover:bg-slate-800">
+        <i class="fa-solid fa-house"></i>
+        <span>返回首页</span>
+      </a>
+    </header>
+
+    <p class="rounded-lg border border-red-900 bg-red-950/60 px-3 py-2 text-sm text-red-300"
+       x-show="error" x-text="error"></p>
+
+    <!-- 正在验证链接 -->
+    <section class="rounded-2xl border border-slate-800 bg-slate-900 p-6 text-center"
+             x-show="loadingLink && !ended && !blockedMessage">
+      <p class="text-sm text-slate-400">正在验证观看链接...</p>
+    </section>
+
+    <!-- 缺少 session / 无效入口 -->
+    <section class="rounded-2xl border border-slate-800 bg-slate-900 p-6 text-center space-y-3"
+             x-show="missingLink && !ended && !blockedMessage">
+      <p class="text-base font-medium">请使用主播分享的完整观看链接进入</p>
+      <p class="text-sm text-slate-400">当前地址缺少必要信息。</p>
+      <a href="/" class="inline-block text-sm text-sky-400 hover:text-sky-300">返回首页</a>
+    </section>
+
+    <!-- 浏览器不支持 / 资源加载失败 -->
+    <section class="rounded-2xl border border-amber-900 bg-amber-950/40 p-6 text-center space-y-3"
+             x-show="blockedMessage && !ended">
+      <p class="text-sm text-amber-200" x-text="blockedMessage"></p>
+      <a href="/" class="inline-block text-sm text-sky-400 hover:text-sky-300">返回首页</a>
+    </section>
+
+    <!-- 解密失败提示 -->
+    <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+         x-show="decryptFailed && !ended" x-cloak>
+      <div class="w-full max-w-md rounded-2xl border border-red-900 bg-slate-900 p-6 shadow-2xl space-y-4 text-center">
+        <div class="text-3xl text-red-400"><i class="fa-solid fa-triangle-exclamation"></i></div>
+        <h2 class="text-lg font-semibold">无法解密直播内容</h2>
+        <p class="text-sm text-slate-400">观看链接可能已损坏、不完整或密钥不匹配。</p>
+        <div class="flex flex-wrap justify-center gap-2">
+          <button type="button" class="rounded-lg bg-sky-600 hover:bg-sky-500 px-4 py-2 text-sm font-medium"
+                  @click="reenterKey()">重新输入链接或密钥</button>
+          <a href="/" class="rounded-lg border border-slate-700 px-4 py-2 text-sm hover:bg-slate-800">返回首页</a>
+        </div>
+      </div>
+    </div>
+
+    <!-- 输入加密密钥 -->
+    <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+         x-show="needKey && !ended && !blockedMessage && !decryptFailed" x-cloak>
+      <div class="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900 p-6 shadow-2xl space-y-4">
+        <div>
+          <h2 class="text-lg font-semibold">请输入加密密钥</h2>
+          <p class="text-sm text-slate-400 mt-1">请粘贴主播分享的完整观看链接，或输入链接中的加密密钥。</p>
+        </div>
+        <form class="space-y-3" @submit.prevent="submitKey()">
+          <input x-model.trim="keyInput" autocomplete="off" required
+                 placeholder="粘贴观看链接或加密密钥"
+                 class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2.5 text-sm outline-none focus:border-sky-500">
+          <p class="text-sm text-red-400" x-show="keyError" x-text="keyError"></p>
+          <button type="submit"
+                  class="w-full rounded-lg bg-sky-600 hover:bg-sky-500 px-4 py-2 font-medium">
+            进入直播间
+          </button>
+        </form>
+        <p class="text-center text-xs text-slate-500">
+          <a href="/" class="text-sky-400 hover:text-sky-300">返回首页</a>
+        </p>
+      </div>
+    </div>
+
+    <!-- 就绪状态：设置昵称 -->
+    <section class="rounded-2xl border border-slate-800 bg-slate-900 p-5 space-y-4"
+             x-show="verified && !joined && !kicked && !ended && !needKey" x-cloak>
+      <div>
+        <h2 class="font-medium">设置昵称</h2>
+        <p class="text-sm text-slate-400 mt-1">昵称会自动记住，下次无需重复填写。</p>
+      </div>
+      <form class="flex flex-col sm:flex-row gap-3" @submit.prevent="join()">
+        <input x-model.trim="nickname" maxlength="24" required placeholder="1-24 个字符"
+               class="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-base sm:text-sm outline-none focus:border-sky-500">
+        <button type="submit" :disabled="joining"
+                class="rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-50 px-5 py-2 font-medium">
+          <span x-text="joining ? '正在进入...' : '进入直播间'"></span>
+        </button>
+      </form>
+    </section>
+
+    <!-- 直播间主体 -->
+    <div class="space-y-4" x-show="joined && !kicked && !ended">
+      <!-- 播放器（可全屏） -->
+      <div x-ref="player"
+           class="relative w-full overflow-hidden rounded-2xl border border-slate-800 bg-black"
+           :class="isFullscreen ? 'rounded-none border-0' : ''"
+           :style="playerContainerStyle()">
+        <video x-ref="remoteVideo" class="h-full w-full"
+               :class="hostCameraOff ? 'opacity-0' : ''"
+               :style="remoteVideoStyle()"
+               autoplay playsinline></video>
+        <audio x-ref="remoteAudio" autoplay></audio>
+        <div class="absolute inset-0 flex items-center justify-center text-sm text-slate-400"
+             x-show="!hasVideo || hostCameraOff">
+          <span x-text="hostCameraOff ? '主播已关闭摄像头' : (paused ? '主播暂时离开，直播已暂停' : '等待主播推流...')"></span>
+        </div>
+        <span class="absolute left-3 top-3 rounded-md bg-black/70 px-2.5 py-1 text-xs text-amber-300"
+              x-show="hasVideo && hostMuted">主播已静音</span>
+        <button class="absolute right-3 top-3 inline-flex items-center gap-1.5 rounded-lg bg-black/70 px-3 py-1.5 text-xs text-slate-100 hover:bg-black"
+                :title="isFullscreen ? '退出全屏' : '全屏'"
+                @click="toggleFullscreen()">
+          <i class="fa-solid" :class="isFullscreen ? 'fa-compress' : 'fa-expand'"></i>
+          <span x-text="isFullscreen ? '退出全屏' : '全屏'"></span>
+        </button>
+        <button class="absolute bottom-3 right-3 rounded-lg bg-black/70 px-3 py-1.5 text-xs text-slate-100 hover:bg-black"
+                x-show="audioBlocked" @click="unmute()">点击开启声音</button>
+      </div>
+
+      <!-- 互动输入区 -->
+      <section class="rounded-2xl border border-slate-800 bg-slate-900 p-4 space-y-3">
+        <!-- emoji 单行横向滚动 -->
+        <div class="no-scrollbar flex flex-nowrap items-center gap-1.5 overflow-x-auto pb-0.5">
+          <template x-for="e in emojis" :key="e">
+            <button type="button" class="shrink-0 rounded-lg border border-slate-700 hover:bg-slate-800 px-2.5 py-1 text-lg leading-none"
+                    @click="sendEmoji(e)" x-text="e"></button>
+          </template>
+        </div>
+
+        <!-- 快速反馈按钮 -->
+        <div class="flex flex-wrap items-center gap-1.5">
+          <span class="text-xs text-slate-500">快速反馈</span>
+          <template x-for="f in feedbacks" :key="f">
+            <button type="button" class="rounded-full border border-slate-700 px-2.5 py-1 text-xs hover:bg-slate-800 active:bg-slate-700"
+                    @click="sendFeedback(f)" x-text="f"></button>
+          </template>
+        </div>
+
+        <form class="flex gap-2" @submit.prevent="sendChat()">
+          <input x-model="chatText" maxlength="200" placeholder="说点什么..."
+                 class="flex-1 min-w-0 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-base sm:text-sm outline-none focus:border-sky-500">
+          <button type="submit" class="shrink-0 rounded-lg bg-sky-600 hover:bg-sky-500 px-4 py-2 text-sm font-medium">发送</button>
+        </form>
+        <p class="text-xs text-red-400" x-show="chatError" x-text="chatError"></p>
+      </section>
+
+      <!-- 聊天记录 -->
+      <section class="rounded-2xl border border-slate-800 bg-slate-900 p-4 space-y-2">
+        <h2 class="text-sm font-medium text-slate-200">公共聊天区</h2>
+        <div x-ref="chatBox" class="h-64 overflow-y-auto rounded-lg border border-slate-800 bg-slate-950 p-3 space-y-1.5">
+          <p class="text-sm text-slate-500" x-show="!messages.length">还没有消息</p>
+          <template x-for="m in messages" :key="m.id">
+            <div class="text-sm break-words">
+              <span class="font-medium" :class="m.role === 'host' ? 'text-amber-300' : 'text-sky-400'"
+                    x-text="senderName(m) + '：'"></span>
+              <span x-show="m.type === 'feedback'"
+                    class="rounded bg-amber-950 px-1.5 py-0.5 text-xs text-amber-300"
+                    x-text="m.text"></span>
+              <span x-show="m.type !== 'feedback'"
+                    class="text-slate-200 whitespace-pre-wrap" x-text="m.text"></span>
+            </div>
+          </template>
+        </div>
+      </section>
+    </div>
+
+    <!-- 可折叠观众侧边栏（自己排第一） -->
+    <button x-show="joined && !kicked && !ended && !sidebarOpen" x-cloak
+            class="fixed right-0 top-1/2 z-40 -translate-y-1/2 rounded-l-xl border border-r-0 border-slate-700 bg-slate-900 px-2 py-3 text-xs text-slate-300 shadow-xl hover:bg-slate-800"
+            title="展开在线观众"
+            @click="sidebarOpen = true">
+      <i class="fa-solid fa-users"></i>
+      <span class="mt-1 block rounded bg-slate-800 px-1 text-center text-[11px] leading-5" x-text="count"></span>
+    </button>
+
+    <!-- 侧边栏遮罩：点击空白处收起 -->
+    <div x-show="joined && !kicked && !ended && sidebarOpen" x-cloak
+         class="fixed inset-0 z-30 bg-black/40"
+         @click="sidebarOpen = false" @touchmove.prevent @wheel.prevent></div>
+
+    <aside x-show="joined && !kicked && !ended && sidebarOpen" x-cloak
+           class="fixed inset-y-0 right-0 z-40 flex w-80 max-w-[85vw] flex-col border-l border-slate-800 bg-slate-900 shadow-2xl"
+           @touchmove.stop @wheel.stop>
+      <div class="flex items-center justify-between border-b border-slate-800 px-4 py-3">
+        <h2 class="text-sm font-medium">在线观众 (<span x-text="count"></span>)</h2>
+        <button class="rounded-md border border-slate-700 px-2 py-1 text-xs hover:bg-slate-800"
+                @click="sidebarOpen = false">收起</button>
+      </div>
+      <div class="flex-1 overflow-y-auto overscroll-contain p-4">
+        <p class="text-sm text-slate-500" x-show="!viewers.length">暂无观众</p>
+        <ul class="space-y-2">
+          <template x-for="v in orderedViewers()" :key="v.viewer_id">
+            <li class="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950 px-3 py-2">
+              <span class="text-sm truncate" x-text="v.nickname"></span>
+              <span x-show="v.viewer_id === selfViewerId"
+                    class="shrink-0 rounded bg-sky-950 px-1.5 py-0.5 text-[11px] text-sky-300">我</span>
+            </li>
+          </template>
+        </ul>
+      </div>
+    </aside>
+
+    <!-- 被踢 / 已结束 -->
+    <section class="rounded-2xl border border-slate-800 bg-slate-900 p-6 text-center space-y-2"
+             x-show="kicked || ended">
+      <p class="text-lg font-medium" x-text="kicked ? '你已被主播移出直播间' : '直播已结束'"></p>
+      <p class="text-sm text-slate-400" x-text="kicked ? '刷新页面或重新打开链接将无法再次进入本场直播。' : '感谢观看。'"></p>
+      <p class="pt-2">
+        <a href="/" class="text-sm text-sky-400 hover:text-sky-300">返回首页</a>
+      </p>
+    </section>
+
+    <p class="text-center text-xs leading-relaxed text-slate-500">
+      本应用仅支持 Chrome 浏览器；如遇到画面模糊、黑屏或无法播放，请到各大应用商店搜索 Chrome 进行安装后重试。
+    </p>
+  </div>
+
+  <style>
+    [x-cloak] { display: none !important; }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+  </style>
+  <script>
+    function watchApp() {
+      return {
+        sessionId: '',
+        sessionKey: '',
+        keyInput: '',
+        keyError: '',
+        loadingLink: true,
+        needKey: false,
+        verified: false,
+        missingLink: false,
+        blockedMessage: '',
+        decryptFailed: false,
+        inited: false,
+        nickname: '',
+        joined: false,
+        joining: false,
+        kicked: false,
+        ended: false,
+        error: '',
+        room: null,
+        roomName: '',
+        e2eeWorker: null,
+        ws: null,
+        wsToken: '',
+        wsRetryTimer: null,
+        viewers: [],
+        count: 0,
+        selfViewerId: '',
+        sidebarOpen: false,
+        messages: [],
+        chatText: '',
+        chatError: '',
+        hasVideo: false,
+        audioBlocked: false,
+        paused: false,
+        hostCameraOff: false,
+        hostMuted: false,
+        hostFilter: 'none',
+        hostAspect: '16:9',
+        hostCrop: false,
+        isFullscreen: false,
+        emojis: ['👍', '👏', '😂', '❤️', '🔥', '🎉', '😮', '🙏'],
+        feedbacks: ['卡顿', '不卡', '有声音', '没声音', '有画面', '没画面', '声音小', '画面糊'],
+
+        async init() {
+          if (this.inited) return;
+          this.inited = true;
+          document.addEventListener('fullscreenchange', () => {
+            this.isFullscreen = document.fullscreenElement === this.$refs.player;
+          });
+          window.addEventListener('hashchange', () => {
+            const newKey = window.extractE2EEKeyFromHash(location.hash);
+            if (newKey !== this.sessionKey) {
+              location.reload();
+            }
+          });
+          window.addEventListener('pagehide', () => {
+            this.cleanup();
+          });
+          window.addEventListener('pageshow', (event) => {
+            if (event.persisted) location.reload();
+          });
+          try {
+            const pending = sessionStorage.getItem('live_xn_pending_watch_hash');
+            if (pending) {
+              if (!location.hash) {
+                history.replaceState(null, '', location.pathname + location.search + pending);
+              }
+              sessionStorage.removeItem('live_xn_pending_watch_hash');
+            }
+          } catch (_) {}
+          try {
+            this.nickname = localStorage.getItem('live_xn_nickname') || '';
+          } catch (_) {
+            this.nickname = '';
+          }
+          if (!window.LivekitClient) {
+            this.loadingLink = false;
+            this.blockedMessage = '页面资源加载失败，请刷新重试。';
+            return;
+          }
+
+          let me;
+          try {
+            me = await apiFetch('/api/me');
+          } catch (e) {
+            this.loadingLink = false;
+            this.error = e.message || '无法验证登录状态，请稍后重试';
+            return;
+          }
+          if (!me.logged_in) {
+            this.redirectToLogin();
+            return;
+          }
+
+          let pathId = '';
+          const parts = location.pathname.split('/').filter(Boolean);
+          if (parts[0] === 'watch' && parts[1]) {
+            try {
+              pathId = decodeURIComponent(parts[1]);
+            } catch (_) {
+              pathId = parts[1];
+            }
+          }
+          if (!pathId) {
+            this.loadingLink = false;
+            this.missingLink = true;
+            return;
+          }
+          this.sessionId = pathId;
+          this.sessionKey = window.extractE2EEKeyFromHash(location.hash);
+          await this.verifySession();
+        },
+
+        redirectToLogin() {
+          try {
+            if (location.hash) {
+              sessionStorage.setItem('live_xn_pending_watch_hash', location.hash);
+            }
+          } catch (_) {}
+          const next = location.pathname + location.search;
+          location.href = '/login?next=' + encodeURIComponent(next);
+        },
+
+        playerContainerStyle() {
+          return window.livePlayerStyle(this.hostAspect, this.isFullscreen);
+        },
+
+        remoteVideoStyle() {
+          return window.liveVideoStyle(this.hostFilter, this.hostCrop);
+        },
+
+        async toggleFullscreen() {
+          this.error = '';
+          try {
+            if (document.fullscreenElement) {
+              await document.exitFullscreen();
+              return;
+            }
+            const el = this.$refs.player;
+            if (!el || !el.requestFullscreen) throw new Error('当前浏览器不支持全屏');
+            await el.requestFullscreen();
+          } catch (e) {
+            this.error = '无法进入全屏，请检查浏览器设置后重试';
+          }
+        },
+
+        exitFullscreenIfActive() {
+          if (!document.fullscreenElement) return;
+          try {
+            const p = document.exitFullscreen();
+            if (p && p.catch) p.catch(() => {});
+          } catch (_) {}
+          this.isFullscreen = false;
+        },
+
+        async verifySession() {
+          this.loadingLink = true;
+          this.error = '';
+          if (!window.isE2EESupported()) {
+            this.loadingLink = false;
+            this.blockedMessage = '当前浏览器不支持加密直播，请使用新版 Chrome 打开。';
+            return;
+          }
+          if (!this.sessionKey) {
+            this.loadingLink = false;
+            if (/(?:^#|&)(?:key|k)=/.test(location.hash || '')) {
+              this.keyError = '观看链接中的密钥不完整或已损坏。';
+            }
+            this.needKey = true;
+            return;
+          }
+          const verifier = await window.computeE2EEVerifier(this.sessionKey);
+          if (!verifier) {
+            this.loadingLink = false;
+            this.keyError = '密钥格式不正确。';
+            this.needKey = true;
+            return;
+          }
+          try {
+            await apiFetch('/api/watch/' + encodeURIComponent(this.sessionId), {
+              headers: { 'X-E2EE-Verifier': verifier }
+            });
+          } catch (e) {
+            this.loadingLink = false;
+            if (e.code === 401) {
+              this.redirectToLogin();
+              return;
+            }
+            if (e.code === 410 || e.code === 404) {
+              this.handleEnded();
+              return;
+            }
+            if (e.code === 412 || e.code === 403) {
+              this.needKey = false;
+              this.verified = false;
+              this.decryptFailed = true;
+              return;
+            }
+            this.error = e.message || '无法验证观看链接，请稍后重试';
+            return;
+          }
+          this.loadingLink = false;
+          this.decryptFailed = false;
+          this.needKey = false;
+          this.verified = true;
+        },
+
+        async submitKey() {
+          const key = window.normalizeE2EEKey(this.keyInput);
+          if (!key) {
+            this.keyError = '密钥格式不正确。';
+            return;
+          }
+          this.sessionKey = key;
+          this.keyInput = '';
+          this.keyError = '';
+          this.needKey = false;
+          this.decryptFailed = false;
+          try {
+            history.replaceState(null, '', location.pathname + location.search + '#key=' + key);
+          } catch (_) {}
+          await this.verifySession();
+        },
+
+        reenterKey() {
+          this.decryptFailed = false;
+          this.error = '';
+          this.sessionKey = '';
+          this.keyInput = '';
+          this.keyError = '';
+          this.needKey = true;
+          this.verified = false;
+          this.missingLink = false;
+          try {
+            history.replaceState(null, '', location.pathname + location.search);
+          } catch (_) {}
+        },
+
+        async join() {
+          if (this.joining) return;
+          if (!this.sessionId) {
+            this.missingLink = true;
+            return;
+          }
+          if (!this.sessionKey) {
+            this.needKey = true;
+            return;
+          }
+          if (!window.isE2EESupported()) {
+            this.blockedMessage = '当前浏览器不支持加密直播，请使用新版 Chrome 打开。';
+            return;
+          }
+          const name = (this.nickname || '').trim();
+          if (!name) {
+            this.error = '请输入昵称';
+            return;
+          }
+          this.joining = true;
+          this.error = '';
+          this.chatError = '';
+          let room = null;
+          let worker = null;
+          try {
+            const verifier = await window.computeE2EEVerifier(this.sessionKey);
+            if (!verifier) throw new Error('加密密钥无效');
+            const data = await apiFetch('/api/watch/' + encodeURIComponent(this.sessionId), {
+              method: 'POST',
+              body: JSON.stringify({ nickname: name, key_verifier: verifier })
+            });
+            try {
+              localStorage.setItem('live_xn_nickname', data.nickname);
+            } catch (_) {}
+            this.nickname = data.nickname;
+            this.selfViewerId = data.viewer_id;
+            this.roomName = data.room;
+            this.wsToken = data.ws_token;
+            this.hostCameraOff = data.camera_enabled === false;
+            this.hostMuted = data.mic_enabled === false;
+            this.hostFilter = data.filter || 'none';
+            this.hostAspect = data.aspect || '16:9';
+            this.hostCrop = !!data.crop;
+
+            const encrypted = await window.createEncryptedRoom(
+              { adaptiveStream: false, dynacast: true },
+              this.sessionKey
+            );
+            room = encrypted.room;
+            worker = encrypted.worker;
+            this.e2eeWorker = worker;
+            if (LivekitClient.RoomEvent.EncryptionError) {
+              room.on(LivekitClient.RoomEvent.EncryptionError, () => {
+                if (this.room === room) this.handleDecryptionFailure();
+              });
+            }
+            this.bindRoomEvents(room);
+            this.room = room;
+            await room.connect(data.livekit_url, data.token);
+            await room.setE2EEEnabled(true);
+            this.joined = true;
+            this.paused = false;
+            this.connectWs();
+          } catch (e) {
+            if (room) {
+              try { await room.disconnect(); } catch (_) {}
+            }
+            if (worker) {
+              try { worker.terminate(); } catch (_) {}
+            }
+            if (this.e2eeWorker === worker) this.e2eeWorker = null;
+            if (this.room === room) this.room = null;
+            if (e.code === 401) {
+              this.redirectToLogin();
+            } else if (e.code === 412) {
+              this.handleDecryptionFailure();
+            } else if (e.code === 410 || e.code === 404) {
+              this.handleEnded();
+            } else if (e.code) {
+              this.error = e.message || '进入直播间失败，请稍后重试';
+            } else {
+              const msg = e && typeof e.message === 'string' ? e.message : '';
+              this.error = (msg.includes('不支持加密直播') || msg.includes('加密密钥') || msg.includes('密钥'))
+                ? msg
+                : '进入直播间失败，请检查网络后重试';
+            }
+          } finally {
+            this.joining = false;
+          }
+        },
+
+        bindRoomEvents(room) {
+          room.on(LivekitClient.RoomEvent.TrackSubscribed, (track) => {
+            if (track.kind === 'video') {
+              track.attach(this.$refs.remoteVideo);
+              this.hasVideo = true;
+              this.paused = false;
+              this.hostCameraOff = false;
+            } else if (track.kind === 'audio') {
+              const el = track.attach(this.$refs.remoteAudio);
+              const p = el.play();
+              if (p && p.catch) {
+                p.catch(() => { this.audioBlocked = true; });
+              }
+            }
+          });
+          room.on(LivekitClient.RoomEvent.TrackUnsubscribed, (track) => {
+            track.detach();
+            if (track.kind === 'video') {
+              this.hasVideo = false;
+            }
+          });
+          room.on(LivekitClient.RoomEvent.Disconnected, () => {
+            if (this.joined && !this.kicked && !this.ended) {
+              this.handleEnded();
+            }
+          });
+        },
+
+        unmute() {
+          const el = this.$refs.remoteAudio;
+          if (!el) return;
+          el.play().then(() => { this.audioBlocked = false; }).catch(() => {});
+        },
+
+        connectWs() {
+          if (!this.joined || this.kicked || this.ended) return;
+          const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+          const url = proto + '//' + location.host + '/ws/' + encodeURIComponent(this.roomName) +
+            '?token=' + encodeURIComponent(this.wsToken);
+          const ws = new WebSocket(url);
+          this.ws = ws;
+
+          ws.onmessage = (ev) => {
+            let msg;
+            try {
+              msg = JSON.parse(ev.data);
+            } catch (e) {
+              return;
+            }
+            this.handleWsMessage(msg);
+          };
+          ws.onerror = () => {
+            // onclose handles reconnect / state
+          };
+          ws.onclose = (ev) => {
+            if (this.ws === ws) this.ws = null;
+            if (this.kicked || this.ended) return;
+            if (ev.code === 4001) {
+              this.handleKicked();
+              return;
+            }
+            if (ev.code === 4002) {
+              this.handleEnded();
+              return;
+            }
+            if (ev.code === 4004) {
+              location.href = '/login';
+              return;
+            }
+            if (this.joined) {
+              clearTimeout(this.wsRetryTimer);
+              this.wsRetryTimer = setTimeout(() => {
+                if (this.joined && !this.kicked && !this.ended) this.connectWs();
+              }, 3000);
+            }
+          };
+        },
+
+        handleWsMessage(msg) {
+          if (!msg || !msg.type) return;
+          if (msg.type === 'history') {
+            this.messages = Array.isArray(msg.messages) ? msg.messages : [];
+            this.scrollChat();
+          } else if (msg.type === 'chat' || msg.type === 'feedback') {
+            this.messages.push(msg);
+            if (this.messages.length > 200) this.messages.splice(0, this.messages.length - 200);
+            this.scrollChat();
+          } else if (msg.type === 'presence') {
+            this.count = msg.count || 0;
+            this.viewers = Array.isArray(msg.viewers) ? msg.viewers : [];
+          } else if (msg.type === 'kicked') {
+            this.handleKicked();
+          } else if (msg.type === 'account_deleted' || msg.type === 'account_disabled') {
+            location.href = '/login';
+            return;
+          } else if (msg.type === 'stream_ended') {
+            this.handleEnded();
+          } else if (msg.type === 'stream_paused') {
+            this.paused = true;
+          } else if (msg.type === 'stream_started') {
+            this.paused = false;
+          } else if (msg.type === 'host_media') {
+            this.hostCameraOff = msg.camera_enabled === false;
+            this.hostMuted = msg.mic_enabled === false;
+            if (msg.filter) this.hostFilter = msg.filter;
+            if (msg.aspect) this.hostAspect = msg.aspect;
+            this.hostCrop = !!msg.crop;
+          }
+        },
+
+        orderedViewers() {
+          const list = Array.isArray(this.viewers) ? this.viewers.slice() : [];
+          if (!this.selfViewerId) return list;
+          const idx = list.findIndex(v => v.viewer_id === this.selfViewerId);
+          if (idx > 0) {
+            const me = list.splice(idx, 1)[0];
+            list.unshift(me);
+          }
+          return list;
+        },
+
+        senderName(m) {
+          return (m.nickname || '') + (m.role === 'host' ? '（主播）' : '');
+        },
+
+        scrollChat() {
+          this.$nextTick(() => {
+            const box = this.$refs.chatBox;
+            if (box) box.scrollTop = box.scrollHeight;
+          });
+        },
+
+        sendChat() {
+          const text = (this.chatText || '').trim().slice(0, 200);
+          if (!text) return;
+          if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+            this.chatError = '聊天连接未就绪，请稍候重试';
+            return;
+          }
+          this.ws.send(JSON.stringify({ type: 'chat', text: text }));
+          this.chatText = '';
+          this.chatError = '';
+        },
+
+        sendEmoji(emoji) {
+          if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+            this.chatError = '聊天连接未就绪，请稍候重试';
+            return;
+          }
+          this.ws.send(JSON.stringify({ type: 'chat', text: emoji }));
+          this.chatError = '';
+        },
+
+        sendFeedback(label) {
+          if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+            this.chatError = '聊天连接未就绪，请稍候重试';
+            return;
+          }
+          this.ws.send(JSON.stringify({ type: 'feedback', metric: label }));
+          this.chatError = '';
+        },
+
+        cleanup() {
+          this.exitFullscreenIfActive();
+          clearTimeout(this.wsRetryTimer);
+          this.wsRetryTimer = null;
+          if (this.ws) {
+            try { this.ws.onclose = null; this.ws.close(); } catch (_) {}
+            this.ws = null;
+          }
+          const room = this.room;
+          const worker = this.e2eeWorker;
+          this.room = null;
+          this.e2eeWorker = null;
+          if (room) {
+            try { room.disconnect(); } catch (_) {}
+          }
+          if (worker) {
+            try { worker.terminate(); } catch (_) {}
+          }
+          this.hasVideo = false;
+          this.audioBlocked = false;
+          this.paused = false;
+          this.hostCameraOff = false;
+          this.hostMuted = false;
+          this.sidebarOpen = false;
+          window.lockBodyScroll(false);
+        },
+
+        handleDecryptionFailure() {
+          if (this.decryptFailed || this.ended || this.kicked) return;
+          this.decryptFailed = true;
+          this.error = '';
+          this.joined = false;
+          this.verified = false;
+          this.needKey = false;
+          this.cleanup();
+        },
+
+        handleKicked() {
+          if (this.kicked) return;
+          this.kicked = true;
+          this.needKey = false;
+          this.joined = false;
+          this.cleanup();
+        },
+
+        handleEnded() {
+          if (this.ended) return;
+          this.ended = true;
+          this.needKey = false;
+          this.verified = false;
+          this.joined = false;
+          this.loadingLink = false;
+          this.cleanup();
+        }
+      };
+    }
+  </script>
+</body>
+</html>

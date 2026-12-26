@@ -30,6 +30,7 @@ tmp/
 temp/
 nginx/logs/
 nginx/data/
+control/data/
 
 # Dependencies / build artifacts
 node_modules/

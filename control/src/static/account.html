@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="referrer" content="no-referrer">
+  <title>账号设置 - live-xn（开发版）</title>
+  <script src="/static/js/app.js"></script>
+  <script src="/static/js/tailwindcss-3.4.17.js"></script>
+  <script defer src="/static/js/alpinejs-3.x.x-cdn.min.js"></script>
+</head>
+<body class="min-h-screen bg-slate-950 text-slate-100 p-4 sm:p-8">
+  <div class="mx-auto max-w-2xl space-y-6" x-data="accountApp()">
+
+    <header class="flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <h1 class="text-2xl font-semibold">
+          账号设置
+          <span class="ml-1 align-middle rounded border border-amber-900 bg-amber-950/60 px-1.5 py-0.5 text-[10px] font-normal leading-none text-amber-300">开发版</span>
+        </h1>
+        <p class="text-sm text-slate-400" x-show="username">
+          当前账号：<span x-text="username"></span>
+          <span class="ml-1 rounded px-1.5 py-0.5 text-xs"
+                :class="role === 'super' ? 'bg-amber-950 text-amber-300' : (role === 'host' ? 'bg-sky-950 text-sky-300' : 'bg-slate-800 text-slate-300')"
+                x-text="roleLabel()"></span>
+        </p>
+      </div>
+      <div class="flex items-center gap-2">
+        <a href="/" class="rounded-lg border border-slate-700 px-3 py-1.5 text-sm hover:bg-slate-800">返回控制台</a>
+        <button class="rounded-lg border border-slate-700 px-3 py-1.5 text-sm hover:bg-slate-800"
+                @click="apiFetch('/api/logout', { method: 'POST' }).then(() => location.href = '/login')">
+          退出登录
+        </button>
+      </div>
+    </header>
+
+    <p class="text-red-400" x-show="error" x-text="error"></p>
+    <p class="text-slate-400" x-show="loading">加载中...</p>
+
+    <!-- 修改密码 -->
+    <section class="rounded-2xl border border-slate-800 bg-slate-900 p-5 space-y-4"
+             x-show="!loading && username">
+      <div>
+        <h2 class="font-medium">修改密码</h2>
+        <p class="text-sm text-slate-400 mt-1">修改后请使用新密码登录；当前页面会保持登录状态。</p>
+      </div>
+      <form class="space-y-4" @submit.prevent="changePassword()">
+        <div>
+          <label class="block text-sm text-slate-300 mb-1" for="current-password">当前密码</label>
+          <input id="current-password" type="password" x-model="currentPassword" autocomplete="current-password" required
+                 class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 outline-none focus:border-sky-500">
+        </div>
+        <div>
+          <label class="block text-sm text-slate-300 mb-1" for="new-password">新密码</label>
+          <input id="new-password" type="password" x-model="newPassword" autocomplete="new-password" required minlength="6"
+                 placeholder="6-128 个字符"
+                 class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 outline-none focus:border-sky-500">
+        </div>
+        <div>
+          <label class="block text-sm text-slate-300 mb-1" for="confirm-password">确认新密码</label>
+          <input id="confirm-password" type="password" x-model="confirmPassword" autocomplete="new-password" required minlength="6"
+                 class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 outline-none focus:border-sky-500">
+        </div>
+        <p class="text-sm text-red-400" x-show="passwordError" x-text="passwordError"></p>
+        <p class="rounded-lg border border-emerald-900 bg-emerald-950/50 px-3 py-2 text-sm text-emerald-300"
+           x-show="passwordMessage" x-text="passwordMessage"></p>
+        <button type="submit" :disabled="changing"
+                class="rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-50 px-5 py-2 text-sm font-medium">
+          <span x-text="changing ? '正在修改...' : '保存新密码'"></span>
+        </button>
+      </form>
+    </section>
+
+    <!-- 注销账号 -->
+    <section class="rounded-2xl border border-red-900 bg-red-950/20 p-5 space-y-4"
+             x-show="!loading && username">
+      <div>
+        <h2 class="font-medium text-red-300">注销账号</h2>
+        <p class="text-sm text-slate-400 mt-1">
+          注销后账号及相关直播数据将被永久删除，无法恢复；进行中的直播会立即结束，其他设备上的登录也会失效。
+        </p>
+        <p class="text-sm text-amber-300 mt-2" x-show="role === 'super'">
+          当前账号是唯一的超级用户，注销后将暂时没有超级用户；如需恢复，可以重新注册 supernas。
+        </p>
+      </div>
+      <form class="space-y-3" @submit.prevent="deleteAccount()">
+        <div>
+          <label class="block text-sm text-slate-300 mb-1" for="delete-password">输入当前密码确认注销</label>
+          <input id="delete-password" type="password" x-model="deletePassword" autocomplete="current-password" required
+                 class="w-full rounded-lg border border-red-900 bg-slate-950 px-3 py-2 outline-none focus:border-red-500">
+        </div>
+        <p class="text-sm text-red-400" x-show="deleteError" x-text="deleteError"></p>
+        <button type="submit" :disabled="deleting"
+                class="rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-50 px-5 py-2 text-sm font-medium text-white">
+          <span x-text="deleting ? '正在注销...' : '永久注销账号'"></span>
+        </button>
+      </form>
+    </section>
+
+    <p class="text-center text-xs leading-relaxed text-slate-500">
+      本应用仅支持 Chrome 浏览器；如遇到画面模糊、黑屏或无法播放，请到各大应用商店搜索 Chrome 进行安装后重试。
+    </p>
+  </div>
+
+  <script>
+    function accountApp() {
+      return {
+        username: '',
+        role: '',
+        loading: true,
+        error: '',
+        currentPassword: '',
+        newPassword: '',
+        confirmPassword: '',
+        changing: false,
+        passwordError: '',
+        passwordMessage: '',
+        deletePassword: '',
+        deleting: false,
+        deleteError: '',
+
+        init() {
+          apiFetch('/api/me')
+            .then(d => {
+              if (!d.logged_in) {
+                location.href = '/login?next=/account';
+                return;
+              }
+              this.username = d.username;
+              this.role = d.role;
+            })
+            .catch(e => { this.error = e.message; })
+            .finally(() => { this.loading = false; });
+        },
+
+        roleLabel() {
+          if (this.role === 'super') return '超级用户';
+          if (this.role === 'host') return '主播';
+          return '普通用户';
+        },
+
+        changePassword() {
+          if (this.changing) return;
+          this.passwordError = '';
+          this.passwordMessage = '';
+          if (!this.currentPassword) {
+            this.passwordError = '请输入当前密码';
+            return;
+          }
+          if ((this.newPassword || '').length < 6 || (this.newPassword || '').length > 128) {
+            this.passwordError = '新密码长度需为 6-128 个字符';
+            return;
+          }
+          if (this.newPassword !== this.confirmPassword) {
+            this.passwordError = '两次输入的新密码不一致';
+            return;
+          }
+          this.changing = true;
+          apiFetch('/api/account/password', {
+            method: 'POST',
+            body: JSON.stringify({
+              current_password: this.currentPassword,
+              new_password: this.newPassword
+            })
+          })
+            .then(() => {
+              this.currentPassword = '';
+              this.newPassword = '';
+              this.confirmPassword = '';
+              this.passwordMessage = '密码修改成功，下次登录请使用新密码';
+            })
+            .catch(e => {
+              if (e.code === 401) {
+                location.href = '/login?next=/account';
+                return;
+              }
+              this.passwordError = e.message || '修改密码失败';
+            })
+            .finally(() => { this.changing = false; });
+        },
+
+        deleteAccount() {
+          if (this.deleting) return;
+          this.deleteError = '';
+          if (!this.deletePassword) {
+            this.deleteError = '请输入当前密码';
+            return;
+          }
+          const ok = confirm('确定永久注销账号吗？账号及相关数据将被删除，无法恢复。');
+          if (!ok) return;
+          this.deleting = true;
+          apiFetch('/api/account/delete', {
+            method: 'POST',
+            body: JSON.stringify({ password: this.deletePassword })
+          })
+            .then(() => { location.href = '/login'; })
+            .catch(e => {
+              if (e.code === 401) {
+                location.href = '/login';
+                return;
+              }
+              this.deleteError = e.message || '注销账号失败';
+            })
+            .finally(() => { this.deleting = false; });
+        }
+      };
+    }
+  </script>
+</body>
+</html>

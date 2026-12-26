@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="referrer" content="no-referrer">
+  <title>登录 - live-xn（开发版）</title>
+  <script src="/static/js/app.js"></script>
+  <script src="/static/js/tailwindcss-3.4.17.js"></script>
+  <script defer src="/static/js/alpinejs-3.x.x-cdn.min.js"></script>
+</head>
+<body class="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-4">
+  <div class="w-full max-w-sm rounded-2xl border border-slate-800 bg-slate-900 p-6 shadow-xl"
+       x-data="loginApp()">
+    <div class="flex items-center gap-2 mb-1">
+      <h1 class="text-xl font-semibold">live-xn</h1>
+      <span class="rounded border border-amber-900 bg-amber-950/60 px-1.5 py-0.5 text-[10px] leading-none text-amber-300">开发版</span>
+    </div>
+    <p class="text-sm text-slate-400 mb-5">账号登录</p>
+
+    <form class="space-y-4" @submit.prevent="submit()">
+      <div>
+        <label class="block text-sm text-slate-300 mb-1" for="username">用户名</label>
+        <input id="username" x-model.trim="username" autocomplete="username" required
+               class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 outline-none focus:border-sky-500">
+      </div>
+      <div>
+        <label class="block text-sm text-slate-300 mb-1" for="password">密码</label>
+        <input id="password" x-model="password" type="password" autocomplete="current-password" required
+               class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 outline-none focus:border-sky-500">
+      </div>
+      <p class="text-sm text-red-400" x-show="error" x-text="error"></p>
+      <button type="submit" :disabled="loading"
+              class="w-full rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-50 px-4 py-2 font-medium">
+        <span x-text="loading ? '登录中...' : '登录'"></span>
+      </button>
+    </form>
+
+    <p class="mt-5 text-center text-sm text-slate-400">
+      还没有账号？
+      <a class="text-sky-400 hover:text-sky-300" href="/register">注册</a>
+    </p>
+    <p class="mt-4 text-center text-[11px] leading-relaxed text-slate-500">
+      本应用仅支持 Chrome 浏览器；如遇到画面模糊、黑屏或无法播放，请到各大应用商店搜索 Chrome 进行安装后重试。
+    </p>
+  </div>
+
+  <script>
+    function loginApp() {
+      return {
+        username: '',
+        password: '',
+        loading: false,
+        error: '',
+
+        submit() {
+          if (this.loading) return;
+          this.loading = true;
+          this.error = '';
+          const next = new URLSearchParams(location.search).get('next') || '';
+          const target = (next.startsWith('/') && !next.startsWith('//')) ? next : '/';
+          apiFetch('/api/login', {
+            method: 'POST',
+            body: JSON.stringify({ username: this.username, password: this.password })
+          })
+            .then(() => { location.href = target; })
+            .catch(e => { this.error = e.message; })
+            .finally(() => { this.loading = false; });
+        }
+      };
+    }
+  </script>
+</body>
+</html>

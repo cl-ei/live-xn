@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="referrer" content="no-referrer">
+  <title>注册 - live-xn（开发版）</title>
+  <script src="/static/js/app.js"></script>
+  <script src="/static/js/tailwindcss-3.4.17.js"></script>
+  <script defer src="/static/js/alpinejs-3.x.x-cdn.min.js"></script>
+</head>
+<body class="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-4">
+  <div class="w-full max-w-sm rounded-2xl border border-slate-800 bg-slate-900 p-6 shadow-xl"
+       x-data="registerApp()">
+    <div class="flex items-center gap-2 mb-1">
+      <h1 class="text-xl font-semibold">注册账号</h1>
+      <span class="rounded border border-amber-900 bg-amber-950/60 px-1.5 py-0.5 text-[10px] leading-none text-amber-300">开发版</span>
+    </div>
+    <p class="text-sm text-slate-400 mb-5">填写信息完成注册，注册后即可登录。</p>
+
+    <form class="space-y-4" @submit.prevent="submit()">
+      <div>
+        <label class="block text-sm text-slate-300 mb-1" for="username">用户名</label>
+        <input id="username" x-model.trim="username" autocomplete="username" required minlength="3" maxlength="32"
+               placeholder="3-32 位字母、数字、下划线、点或连字符"
+               class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 outline-none focus:border-sky-500">
+      </div>
+      <div>
+        <label class="block text-sm text-slate-300 mb-1" for="password">密码</label>
+        <input id="password" x-model="password" type="password" autocomplete="new-password" required minlength="6"
+               placeholder="至少 6 个字符"
+               class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 outline-none focus:border-sky-500">
+      </div>
+      <div>
+        <label class="block text-sm text-slate-300 mb-1" for="invite-code">邀请码</label>
+        <input id="invite-code" x-model.trim="inviteCode" autocomplete="off"
+               placeholder="请输入邀请码"
+               class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 outline-none focus:border-sky-500">
+        <p class="text-xs text-slate-500 mt-1">注册需要邀请码，请填写有效邀请码。</p>
+      </div>
+      <p class="text-sm text-red-400" x-show="error" x-text="error"></p>
+      <button type="submit" :disabled="loading"
+              class="w-full rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-50 px-4 py-2 font-medium">
+        <span x-text="loading ? '注册中...' : '注册并登录'"></span>
+      </button>
+    </form>
+
+    <p class="mt-5 text-center text-sm text-slate-400">
+      已有账号？
+      <a class="text-sky-400 hover:text-sky-300" href="/login">登录</a>
+    </p>
+    <p class="mt-4 text-center text-[11px] leading-relaxed text-slate-500">
+      本应用仅支持 Chrome 浏览器；如遇到画面模糊、黑屏或无法播放，请到各大应用商店搜索 Chrome 进行安装后重试。
+    </p>
+  </div>
+
+  <script>
+    function registerApp() {
+      return {
+        username: '',
+        password: '',
+        inviteCode: '',
+        loading: false,
+        error: '',
+
+        init() {
+          try {
+            const fragment = new URLSearchParams((location.hash || '').slice(1));
+            const query = new URLSearchParams(location.search || '');
+            const code = fragment.get('invite') || query.get('invite') || '';
+            if (code) this.inviteCode = code.trim();
+          } catch (_) {}
+        },
+
+        submit() {
+          if (this.loading) return;
+          this.loading = true;
+          this.error = '';
+          apiFetch('/api/register', {
+            method: 'POST',
+            body: JSON.stringify({
+              username: this.username,
+              password: this.password,
+              invite_code: this.inviteCode
+            })
+          })
+            .then(() => { location.href = '/'; })
+            .catch(e => { this.error = e.message; })
+            .finally(() => { this.loading = false; });
+        }
+      };
+    }
+  </script>
+</body>
+</html>

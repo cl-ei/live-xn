@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="referrer" content="no-referrer">
+  <title>控制台 - live-xn（开发版）</title>
+  <script src="/static/js/app.js"></script>
+  <script src="/static/js/tailwindcss-3.4.17.js"></script>
+  <script defer src="/static/js/alpinejs-3.x.x-cdn.min.js"></script>
+</head>
+<body class="min-h-screen bg-slate-950 text-slate-100 p-4 sm:p-8">
+  <div class="mx-auto max-w-2xl space-y-6" x-data="indexApp()">
+    <header class="flex items-center justify-between gap-3">
+      <div>
+        <h1 class="text-2xl font-semibold">
+          live-xn 控制台
+          <span class="ml-1 align-middle rounded border border-amber-900 bg-amber-950/60 px-1.5 py-0.5 text-[10px] font-normal leading-none text-amber-300">开发版</span>
+        </h1>
+        <p class="text-sm text-slate-400" x-show="me && me.logged_in">
+          当前登录：<span x-text="me && me.username"></span>
+          <span class="ml-1 rounded px-1.5 py-0.5 text-xs"
+                :class="me && me.is_host ? 'bg-sky-950 text-sky-300' : 'bg-slate-800 text-slate-300'"
+                x-text="me && me.role === 'super' ? '超级用户' : (me && me.is_host ? '主播' : '普通用户')"></span>
+        </p>
+      </div>
+      <div class="flex items-center gap-2">
+        <a x-show="me && me.is_super" href="/admin"
+           class="rounded-lg border border-sky-800 px-3 py-1.5 text-sm text-sky-300 hover:bg-sky-950">
+          用户管理
+        </a>
+        <a href="/account"
+           class="rounded-lg border border-slate-700 px-3 py-1.5 text-sm hover:bg-slate-800">
+          账号设置
+        </a>
+        <button class="rounded-lg border border-slate-700 px-3 py-1.5 text-sm hover:bg-slate-800"
+                @click="apiFetch('/api/logout', { method: 'POST' }).then(() => location.href = '/login')">
+          退出登录
+        </button>
+      </div>
+    </header>
+
+    <p class="text-red-400" x-show="error" x-text="error"></p>
+    <p class="text-slate-400" x-show="loading">加载中...</p>
+
+    <!-- 主播入口：直接进入推流页 -->
+    <section class="rounded-2xl border border-slate-800 bg-slate-900 p-5 space-y-4"
+             x-show="me && me.logged_in && me.is_host">
+      <div>
+        <h2 class="font-medium mb-1">主播入口</h2>
+        <p class="text-sm text-slate-400">进入直播会生成新的加密观看链接；刷新推流页会沿用当前链接。</p>
+      </div>
+      <button type="button" @click="enterHost()" :disabled="hostLoading"
+              class="inline-flex items-center justify-center rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-50 px-5 py-2.5 text-sm font-medium">
+        <span x-text="hostLoading ? '正在进入...' : '进入直播'"></span>
+      </button>
+    </section>
+
+    <!-- 观众入口 -->
+    <section class="rounded-2xl border border-slate-800 bg-slate-900 p-5 space-y-2"
+             x-show="me && me.logged_in">
+      <h2 class="font-medium mb-1">观看直播</h2>
+      <p class="text-sm text-slate-400">请打开主播分享的加密观看链接进入直播间。</p>
+    </section>
+
+    <p class="text-center text-xs leading-relaxed text-slate-500">
+      本应用仅支持 Chrome 浏览器；如遇到画面模糊、黑屏或无法播放，请到各大应用商店搜索 Chrome 进行安装后重试。
+    </p>
+  </div>
+
+  <script>
+    function indexApp() {
+      return {
+        me: null,
+        loading: true,
+        error: '',
+        hostLoading: false,
+
+        init() {
+          apiFetch('/api/me')
+            .then(d => {
+              this.me = d;
+              if (!d.logged_in) location.href = '/login';
+            })
+            .catch(e => { this.error = e.message; })
+            .finally(() => { this.loading = false; });
+        },
+
+        enterHost() {
+          if (this.hostLoading) return;
+          this.error = '';
+          if (!window.isE2EESupported()) {
+            this.error = '当前浏览器不支持加密直播，请使用新版 Chrome 打开。';
+            return;
+          }
+          this.hostLoading = true;
+          apiFetch('/api/host/enter', { method: 'POST' })
+            .then(data => {
+              if (data && data.session_id && !window.loadHostE2EEKey(data.session_id)) {
+                const key = window.generateE2EEKey();
+                if (!window.saveHostE2EEKey(data.session_id, key)) {
+                  throw new Error('无法保存本地加密密钥，请检查浏览器存储权限');
+                }
+              }
+              location.href = '/upstream';
+            })
+            .catch(e => {
+              if (e.code === 401) location.href = '/login?next=/';
+              else this.error = e.message || '进入直播失败';
+            })
+            .finally(() => { this.hostLoading = false; });
+        }
+      };
+    }
+  </script>
+</body>
+</html>
