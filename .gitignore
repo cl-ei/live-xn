@@ -1,0 +1,41 @@
+# IDE / editors
+.idea/
+.vscode/
+*.iml
+*.swp
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Secrets / certificates / local environment
+.env
+.env.*
+!.env.example
+*.key
+*.crt
+*.pem
+*.cer
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+
+# Logs / temporary / runtime data
+*.log
+logs/
+tmp/
+temp/
+nginx/logs/
+nginx/data/
+
+# Dependencies / build artifacts
+node_modules/
+dist/
+build/
+__pycache__/
+*.pyc
+.venv/
+venv/
